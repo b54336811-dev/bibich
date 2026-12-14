@@ -345,12 +345,14 @@ export default function App() {
 
                 <div className="flex flex-1 flex-col justify-between p-6">
                   <div>
-                    <div className="flex items-center gap-2 text-xs text-amber-300">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-amber-300">
                       <span>لعبة ثنائية الأبعاد</span>
                       <span aria-hidden="true">·</span>
                       <span>5 عوالم</span>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">50 مرحلة</span>
+                      <span aria-hidden="true">·</span>
+                      <span>أونلاين بالرمز</span>
                     </div>
                     <h3 className="mt-2 font-display text-xl font-bold text-white">
                       لعبة الأرنب ومغامرة العوالم

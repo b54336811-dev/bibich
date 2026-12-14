@@ -4,6 +4,7 @@ export type OutfitId = 'classic' | 'explorer' | 'pirate' | 'astronaut' | 'infern
 
 export type GameScreen =
   | 'MENU'
+  | 'ONLINE_LOBBY'
   | 'WORLDS'
   | 'OUTFITS'
   | 'ACHIEVEMENTS'

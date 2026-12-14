@@ -6,13 +6,20 @@ import {
   Award,
   Check,
   Coins,
+  Copy,
+  Globe,
   Heart,
   Lock,
+  MessageSquare,
+  Mic,
+  MicOff,
   Pause,
   Play,
   RotateCcw,
+  Send,
   Shirt,
   Trophy,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -28,6 +35,13 @@ import {
   saveProgress,
 } from '../game/data';
 import {
+  MultiplayerClient,
+  type ChatMessage,
+  type OnlinePlayer,
+  type RoomSnapshot,
+  type ServerEvent,
+} from '../game/multiplayer';
+import {
   drawCarrot,
   drawCartoonBunny,
   drawCheckpoint,
@@ -35,12 +49,14 @@ import {
   drawMovingTrap,
   drawParticles,
   drawPlatform,
+  drawPlayerNameTag,
   drawPortal,
   drawSpike,
   drawWorldBackground,
   type Particle,
 } from '../game/renderer';
 import type { GameScreen, OutfitId, SaveProgress, WorldId } from '../game/types';
+import { VoiceChatManager } from '../game/voice';
 
 interface BunnyWorldsGameProps {
   onClose: () => void;
@@ -70,9 +86,37 @@ export function BunnyWorldsGame({
   const [hudGold, setHudGold] = useState<number>(0);
   const [newlyUnlockedIds, setNewlyUnlockedIds] = useState<string[]>([]);
 
+  // Online Multiplayer State
+  const [isOnlineMode, setIsOnlineMode] = useState<boolean>(false);
+  const [playerName, setPlayerName] = useState<string>('أرنب سريع');
+  const [joinCodeInput, setJoinCodeInput] = useState<string>('');
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [roomState, setRoomState] = useState<RoomSnapshot | null>(null);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+  const [codeCopied, setCodeCopied] = useState<boolean>(false);
+  const [myOnlineRank, setMyOnlineRank] = useState<number | null>(null);
+  const [micEnabled, setMicEnabled] = useState<boolean>(false);
+  const [micError, setMicError] = useState<string | null>(null);
+  const [speakingSet, setSpeakingSet] = useState<Record<string, boolean>>({});
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState<string>('');
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const screenRef = useRef<GameScreen>(screen);
   screenRef.current = screen;
+
+  const isOnlineRef = useRef<boolean>(isOnlineMode);
+  isOnlineRef.current = isOnlineMode;
+
+  const mpClientRef = useRef<MultiplayerClient | null>(null);
+  const voiceManagerRef = useRef<VoiceChatManager | null>(null);
+  const speakingRef = useRef<Record<string, boolean>>({});
+  const speechBubblesRef = useRef<Map<string, { text: string; expiresAt: number }>>(new Map());
+  const remotePlayersRef = useRef<Map<string, OnlinePlayer & { renderX: number; renderY: number }>>(
+    new Map()
+  );
+  const selfIdRef = useRef<string | null>(null);
+  const sharedCollectedRef = useRef<Set<string>>(new Set());
 
   const inputRef = useRef({
     left: false,
@@ -91,10 +135,12 @@ export function BunnyWorldsGame({
     saveProgress(save);
   }, [save]);
 
-  // Stop music when unmounting
+  // Cleanup audio, voice chat, and WebSocket on unmount
   useEffect(() => {
     return () => {
       gameAudio.stopMusic();
+      voiceManagerRef.current?.destroy();
+      mpClientRef.current?.disconnect();
     };
   }, []);
 
@@ -147,21 +193,350 @@ export function BunnyWorldsGame({
     };
   }, []);
 
-  const startStage = useCallback((worldId: WorldId, levelNumber: number) => {
+  const startStage = useCallback((worldId: WorldId, levelNumber: number, online = false) => {
+    setIsOnlineMode(online);
     setSelectedWorld(worldId);
     setCurrentLevelNum(levelNumber);
     setHudHearts(3);
     setHudCarrots(0);
     setHudGold(0);
     setNewlyUnlockedIds([]);
+    setMyOnlineRank(null);
+    if (!online) {
+      sharedCollectedRef.current = new Set();
+    }
     inputRef.current = { left: false, right: false, jumpPressed: false, jumpHeld: false };
     setScreen('PLAYING');
     gameAudio.startWorldMusic(getWorldConfig(worldId));
   }, []);
 
-  // Keyboard controls
+  const ensureVoiceManager = useCallback(() => {
+    if (voiceManagerRef.current) return voiceManagerRef.current;
+    const manager = new VoiceChatManager(
+      (payload) => {
+        mpClientRef.current?.send({ type: 'rtc:signal', ...payload });
+      },
+      (speaking) => {
+        const myId = selfIdRef.current;
+        if (myId) {
+          speakingRef.current = { ...speakingRef.current, [myId]: speaking };
+          setSpeakingSet({ ...speakingRef.current });
+        }
+        mpClientRef.current?.send({ type: 'voice:speaking', speaking });
+      }
+    );
+    voiceManagerRef.current = manager;
+    return manager;
+  }, []);
+
+  // Initialize / manage WebSocket Multiplayer Client when entering ONLINE_LOBBY
+  const ensureMpClient = useCallback(() => {
+    if (mpClientRef.current) return mpClientRef.current;
+
+    const client = new MultiplayerClient(
+      (ev: ServerEvent) => {
+        if (ev.type === 'error') {
+          setOnlineError(ev.message);
+          return;
+        }
+
+        if (ev.type === 'room:state') {
+          setOnlineError(null);
+          selfIdRef.current = ev.selfId;
+          sharedCollectedRef.current = new Set(ev.collectedIds);
+
+          const voice = ensureVoiceManager();
+          voice.setSelfId(ev.selfId);
+
+          const nextMap = new Map<string, OnlinePlayer & { renderX: number; renderY: number }>();
+          for (const p of ev.players) {
+            if (p.id !== ev.selfId) {
+              nextMap.set(p.id, { ...p, renderX: p.x, renderY: p.y });
+              void voice.connectToPeer(p.id);
+            }
+          }
+          remotePlayersRef.current = nextMap;
+
+          setRoomState(ev);
+          setSelectedWorld(ev.worldId);
+          setCurrentLevelNum(ev.levelNumber);
+
+          if (ev.status === 'LOBBY') {
+            gameAudio.stopMusic();
+            setScreen('ONLINE_LOBBY');
+          } else if (ev.status === 'RACING' && screenRef.current !== 'PLAYING') {
+            startStage(ev.worldId, ev.levelNumber, true);
+          }
+          return;
+        }
+
+        if (ev.type === 'room:started') {
+          sharedCollectedRef.current = new Set();
+          const nextMap = new Map<string, OnlinePlayer & { renderX: number; renderY: number }>();
+          for (const p of ev.players) {
+            if (p.id !== selfIdRef.current) {
+              nextMap.set(p.id, { ...p, renderX: p.x, renderY: p.y });
+            }
+          }
+          remotePlayersRef.current = nextMap;
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'RACING',
+                  worldId: ev.worldId,
+                  levelNumber: ev.levelNumber,
+                  collectedIds: [],
+                  players: ev.players,
+                }
+              : prev
+          );
+          startStage(ev.worldId, ev.levelNumber, true);
+          return;
+        }
+
+        if (ev.type === 'player:joined') {
+          if (ev.player.id !== selfIdRef.current) {
+            remotePlayersRef.current.set(ev.player.id, {
+              ...ev.player,
+              renderX: ev.player.x,
+              renderY: ev.player.y,
+            });
+            void voiceManagerRef.current?.connectToPeer(ev.player.id);
+          }
+          setRoomState((prev) => {
+            if (!prev) return prev;
+            if (prev.players.some((p) => p.id === ev.player.id)) return prev;
+            return { ...prev, players: [...prev.players, ev.player] };
+          });
+          return;
+        }
+
+        if (ev.type === 'player:left') {
+          remotePlayersRef.current.delete(ev.playerId);
+          voiceManagerRef.current?.removePeer(ev.playerId);
+          if (speakingRef.current[ev.playerId]) {
+            const copy = { ...speakingRef.current };
+            delete copy[ev.playerId];
+            speakingRef.current = copy;
+            setSpeakingSet(copy);
+          }
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  hostId: ev.hostId,
+                  players: prev.players.filter((p) => p.id !== ev.playerId),
+                }
+              : prev
+          );
+          return;
+        }
+
+        if (ev.type === 'player:moved') {
+          const existing = remotePlayersRef.current.get(ev.playerId);
+          if (existing) {
+            existing.x = ev.x;
+            existing.y = ev.y;
+            existing.vx = ev.vx;
+            existing.vy = ev.vy;
+            existing.facing = ev.facing;
+            existing.onGround = ev.onGround;
+            existing.walkPhase = ev.walkPhase;
+          }
+          return;
+        }
+
+        if (ev.type === 'player:outfit_changed') {
+          const existing = remotePlayersRef.current.get(ev.playerId);
+          if (existing) {
+            existing.outfit = ev.outfit;
+          }
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === ev.playerId ? { ...p, outfit: ev.outfit } : p
+                  ),
+                }
+              : prev
+          );
+          return;
+        }
+
+        if (ev.type === 'item:collected') {
+          sharedCollectedRef.current.add(ev.itemId);
+          if (ev.playerId === selfIdRef.current) {
+            setHudCarrots(ev.carrots);
+            setHudGold(ev.gold);
+          }
+          const remote = remotePlayersRef.current.get(ev.playerId);
+          if (remote) {
+            remote.carrots = ev.carrots;
+            remote.gold = ev.gold;
+          }
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === ev.playerId
+                      ? { ...p, carrots: ev.carrots, gold: ev.gold }
+                      : p
+                  ),
+                }
+              : prev
+          );
+          return;
+        }
+
+        if (ev.type === 'player:finished') {
+          const remote = remotePlayersRef.current.get(ev.playerId);
+          if (remote) {
+            remote.finished = true;
+            remote.finishRank = ev.rank;
+          }
+          if (ev.playerId === selfIdRef.current) {
+            setMyOnlineRank(ev.rank);
+          }
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === ev.playerId
+                      ? { ...p, finished: true, finishRank: ev.rank }
+                      : p
+                  ),
+                }
+              : prev
+          );
+          return;
+        }
+
+        if (ev.type === 'chat:message') {
+          speechBubblesRef.current.set(ev.playerId, {
+            text: ev.text,
+            expiresAt: performance.now() + 4500,
+          });
+          setChatMessages((prev) => [...prev.slice(-29), ev]);
+          return;
+        }
+
+        if (ev.type === 'voice:speaking_changed') {
+          speakingRef.current = { ...speakingRef.current, [ev.playerId]: ev.speaking };
+          setSpeakingSet({ ...speakingRef.current });
+          return;
+        }
+
+        if (ev.type === 'rtc:signal') {
+          void voiceManagerRef.current?.handleSignal(
+            ev.fromId,
+            ev.signalType,
+            ev.sdp,
+            ev.candidate
+          );
+        }
+      },
+      (connected) => {
+        setWsConnected(connected);
+      }
+    );
+
+    mpClientRef.current = client;
+    return client;
+  }, [ensureVoiceManager, startStage]);
+
+  const handleLeaveOnlineRoom = () => {
+    voiceManagerRef.current?.destroy();
+    voiceManagerRef.current = null;
+    setMicEnabled(false);
+    setMicError(null);
+    speakingRef.current = {};
+    setSpeakingSet({});
+    setChatMessages([]);
+    speechBubblesRef.current.clear();
+    mpClientRef.current?.disconnect();
+    mpClientRef.current = null;
+    remotePlayersRef.current.clear();
+    setRoomState(null);
+    setIsOnlineMode(false);
+    setOnlineError(null);
+    setScreen('MENU');
+  };
+
+  const handleToggleMic = async () => {
+    setMicError(null);
+    const voice = ensureVoiceManager();
+    if (micEnabled) {
+      voice.disableMic();
+      setMicEnabled(false);
+      return;
+    }
+    try {
+      const peerIds = roomState ? roomState.players.map((p) => p.id) : [];
+      await voice.enableMic(peerIds);
+      setMicEnabled(true);
+    } catch {
+      setMicEnabled(false);
+      setMicError('تعذر تشغيل الميكروفون. تأكد من السماح بصلاحية المايك في المتصفح.');
+    }
+  };
+
+  const handleSendChat = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const cleaned = chatInput.trim();
+    if (!cleaned || !roomState) return;
+    mpClientRef.current?.send({ type: 'chat:send', text: cleaned });
+    setChatInput('');
+  };
+
+  const handleCreateRoom = () => {
+    setOnlineError(null);
+    const client = ensureMpClient();
+    client.connectAndJoin({
+      create: true,
+      name: playerName.trim() || 'أرنب سريع',
+      outfit: save.selectedOutfit,
+    });
+  };
+
+  const handleJoinRoomByCode = () => {
+    const cleaned = joinCodeInput.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleaned.length < 4) {
+      setOnlineError('أدخل رمز الغرفة المكون من 4 أحرف أو أرقام.');
+      return;
+    }
+    setOnlineError(null);
+    const client = ensureMpClient();
+    client.connectAndJoin({
+      roomCode: cleaned,
+      create: false,
+      name: playerName.trim() || 'أرنب سريع',
+      outfit: save.selectedOutfit,
+    });
+  };
+
+  const handleCopyRoomCode = async () => {
+    if (!roomState) return;
+    try {
+      await navigator.clipboard.writeText(roomState.roomCode);
+      setCodeCopied(true);
+      window.setTimeout(() => setCodeCopied(false), 2000);
+    } catch {
+      setCodeCopied(false);
+    }
+  };
+
+  // Keyboard controls (ignored while typing inside an input/textarea)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') {
+        return;
+      }
+
       if (screenRef.current !== 'PLAYING') {
         if (e.code === 'Escape' && screenRef.current === 'PAUSED') {
           setScreen('PLAYING');
@@ -189,6 +564,11 @@ export function BunnyWorldsGame({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') {
+        return;
+      }
+
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
         inputRef.current.left = false;
       } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
@@ -233,8 +613,9 @@ export function BunnyWorldsGame({
     let hurtTimer = 0;
     let respawn = { ...level.spawn };
     let tookDamage = false;
+    let lastNetSendAt = 0;
 
-    const collected = new Set<string>();
+    const localCollected = new Set<string>();
     const activatedCheckpoints = new Set<string>();
     const particles: Particle[] = [];
 
@@ -276,6 +657,17 @@ export function BunnyWorldsGame({
       spawnBurst(x + BUNNY_W / 2, y + BUNNY_H / 2, '#EF4444', 14);
 
       if (hearts <= 0) {
+        if (isOnlineRef.current) {
+          // In online race, respawn at checkpoint with fresh hearts after short penalty
+          hearts = 3;
+          setHudHearts(3);
+          hurtTimer = 1.6;
+          x = respawn.x;
+          y = respawn.y;
+          vx = 0;
+          vy = 0;
+          return;
+        }
         gameAudio.stopMusic();
         gameAudio.playLose();
         setScreen('GAME_OVER');
@@ -299,7 +691,6 @@ export function BunnyWorldsGame({
         hurtTimer = Math.max(0, hurtTimer - rawDtMs / 1000);
       }
 
-      // Compute current platform positions & deltas for this frame
       const prevTime = elapsedSec - rawDtMs / 1000;
       const platStates = level.platforms.map((p) => {
         if (!p.moving) {
@@ -320,7 +711,6 @@ export function BunnyWorldsGame({
         };
       });
 
-      // Horizontal input
       const moveDir = (inputRef.current.right ? 1 : 0) - (inputRef.current.left ? 1 : 0);
       if (moveDir !== 0) {
         facing = moveDir > 0 ? 1 : -1;
@@ -331,7 +721,6 @@ export function BunnyWorldsGame({
         if (Math.abs(vx) < 0.15) vx = 0;
       }
 
-      // Jump buffer & coyote time
       if (inputRef.current.jumpPressed) {
         jumpBufferFrames = 7;
         inputRef.current.jumpPressed = false;
@@ -354,10 +743,8 @@ export function BunnyWorldsGame({
         spawnBurst(x + BUNNY_W / 2, y + BUNNY_H, '#FFFFFF', 6);
       }
 
-      // Gravity
       vy = Math.min(14, vy + world.gravity * dtScale);
 
-      // Horizontal move & collision
       x += vx * dtScale;
       x = Math.max(0, Math.min(level.width - BUNNY_W, x));
 
@@ -377,7 +764,6 @@ export function BunnyWorldsGame({
         }
       }
 
-      // Vertical move & collision
       const prevBottom = y + BUNNY_H;
       y += vy * dtScale;
       onGround = false;
@@ -390,7 +776,6 @@ export function BunnyWorldsGame({
           y = p.y - BUNNY_H;
           vy = 0;
           onGround = true;
-          // Ride moving platform cleanly
           x += p.dx;
           y += p.dy;
         } else if (vy < 0 && y <= p.y + p.h && y + BUNNY_H > p.y + p.h) {
@@ -399,20 +784,33 @@ export function BunnyWorldsGame({
         }
       }
 
-      // Pit fall check
       if (y > level.height + 50) {
         handleDamage(true);
-        if (hearts <= 0) return;
+        if (!isOnlineRef.current && hearts <= 0) return;
       }
 
       // Collectibles collision
       const bunnyCx = x + BUNNY_W / 2;
       const bunnyCy = y + BUNNY_H / 2;
       for (const item of level.collectibles) {
-        if (collected.has(item.id)) continue;
+        const alreadyGone = isOnlineRef.current
+          ? sharedCollectedRef.current.has(item.id)
+          : localCollected.has(item.id);
+        if (alreadyGone) continue;
+
         const dist = Math.hypot(bunnyCx - item.x, bunnyCy - item.y);
         if (dist < 26) {
-          collected.add(item.id);
+          if (isOnlineRef.current) {
+            sharedCollectedRef.current.add(item.id);
+            mpClientRef.current?.send({
+              type: 'item:collect',
+              itemId: item.id,
+              itemType: item.type,
+            });
+          } else {
+            localCollected.add(item.id);
+          }
+
           if (item.type === 'carrot') {
             stageCarrots += 1;
             setHudCarrots(stageCarrots);
@@ -447,7 +845,7 @@ export function BunnyWorldsGame({
           y + 6 < s.y + s.h
         ) {
           handleDamage();
-          if (hearts <= 0) return;
+          if (!isOnlineRef.current && hearts <= 0) return;
           break;
         }
       }
@@ -460,9 +858,24 @@ export function BunnyWorldsGame({
         const dist = Math.hypot(bunnyCx - tx, bunnyCy - ty);
         if (dist < t.r + 13) {
           handleDamage();
-          if (hearts <= 0) return;
+          if (!isOnlineRef.current && hearts <= 0) return;
           break;
         }
+      }
+
+      // Throttled position broadcast (~25Hz) in Online mode
+      if (isOnlineRef.current && now - lastNetSendAt >= 40) {
+        lastNetSendAt = now;
+        mpClientRef.current?.send({
+          type: 'player:move',
+          x: Math.round(x * 10) / 10,
+          y: Math.round(y * 10) / 10,
+          vx: Math.round(vx * 10) / 10,
+          vy: Math.round(vy * 10) / 10,
+          facing,
+          onGround,
+          walkPhase: Math.round(walkPhase * 100) / 100,
+        });
       }
 
       // Portal goal collision
@@ -470,6 +883,10 @@ export function BunnyWorldsGame({
       if (portalDist < 36) {
         gameAudio.stopMusic();
         gameAudio.playWin();
+
+        if (isOnlineRef.current) {
+          mpClientRef.current?.send({ type: 'player:finish' });
+        }
 
         const levelKey = `${selectedWorld}-${currentLevelNum}`;
         setSave((prev) => {
@@ -509,7 +926,6 @@ export function BunnyWorldsGame({
         }
       }
 
-      // Camera smooth follow
       const camX = Math.max(0, Math.min(level.width - CANVAS_W, x - CANVAS_W * 0.36));
 
       // Draw frame
@@ -538,7 +954,10 @@ export function BunnyWorldsGame({
       }
 
       for (const item of level.collectibles) {
-        if (collected.has(item.id)) continue;
+        const gone = isOnlineRef.current
+          ? sharedCollectedRef.current.has(item.id)
+          : localCollected.has(item.id);
+        if (gone) continue;
         if (item.type === 'carrot') {
           drawCarrot(ctx, item.x, item.y, elapsedSec);
         } else {
@@ -548,6 +967,52 @@ export function BunnyWorldsGame({
 
       drawPortal(ctx, level.portal.x, level.portal.y, elapsedSec);
 
+      // Draw remote online players smoothly interpolated
+      if (isOnlineRef.current) {
+        for (const remote of remotePlayersRef.current.values()) {
+          remote.renderX += (remote.x - remote.renderX) * 0.32;
+          remote.renderY += (remote.y - remote.renderY) * 0.32;
+          const remoteOutfit =
+            OUTFITS.find((o) => o.id === remote.outfit) ?? OUTFITS[0];
+
+          ctx.save();
+          ctx.globalAlpha = 0.88;
+          drawCartoonBunny(
+            ctx,
+            remote.renderX,
+            remote.renderY,
+            BUNNY_W,
+            BUNNY_H,
+            remote.facing,
+            remote.vx,
+            remote.vy,
+            remote.onGround,
+            remote.walkPhase,
+            remoteOutfit,
+            0,
+            elapsedSec
+          );
+          ctx.restore();
+
+          const remoteBubble = speechBubblesRef.current.get(remote.id);
+          const activeRemoteChat =
+            remoteBubble && remoteBubble.expiresAt > now ? remoteBubble.text : undefined;
+
+          drawPlayerNameTag(
+            ctx,
+            remote.renderX,
+            remote.renderY,
+            BUNNY_W,
+            remote.name,
+            remote.finishRank,
+            false,
+            Boolean(speakingRef.current[remote.id]),
+            activeRemoteChat
+          );
+        }
+      }
+
+      // Draw local player
       drawCartoonBunny(
         ctx,
         x,
@@ -564,8 +1029,26 @@ export function BunnyWorldsGame({
         elapsedSec
       );
 
-      drawParticles(ctx, particles);
+      if (isOnlineRef.current) {
+        const myId = selfIdRef.current;
+        const myBubble = myId ? speechBubblesRef.current.get(myId) : undefined;
+        const activeMyChat =
+          myBubble && myBubble.expiresAt > now ? myBubble.text : undefined;
 
+        drawPlayerNameTag(
+          ctx,
+          x,
+          y,
+          BUNNY_W,
+          playerName.trim() || 'أنا',
+          null,
+          true,
+          Boolean(myId && speakingRef.current[myId]),
+          activeMyChat
+        );
+      }
+
+      drawParticles(ctx, particles);
       ctx.restore();
 
       rafId = window.requestAnimationFrame(tick);
@@ -575,11 +1058,14 @@ export function BunnyWorldsGame({
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [screen, selectedWorld, currentLevelNum, activeOutfit, evaluateAchievements]);
+  }, [screen, selectedWorld, currentLevelNum, activeOutfit, evaluateAchievements, playerName]);
 
   const handleUnlockOrSelectOutfit = (outfitId: OutfitId, costGold: number) => {
     if (save.unlockedOutfits.includes(outfitId)) {
       setSave((prev) => ({ ...prev, selectedOutfit: outfitId }));
+      if (roomState) {
+        mpClientRef.current?.send({ type: 'player:outfit', outfit: outfitId });
+      }
       return;
     }
     if (save.totalGold < costGold) return;
@@ -594,10 +1080,14 @@ export function BunnyWorldsGame({
       };
       return evaluateAchievements(next);
     });
+    if (roomState) {
+      mpClientRef.current?.send({ type: 'player:outfit', outfit: outfitId });
+    }
   };
 
   const currentWorldConfig = getWorldConfig(selectedWorld);
   const completedCount = Object.keys(save.completedLevels).length;
+  const isRoomHost = Boolean(roomState && roomState.hostId === roomState.selfId);
 
   return (
     <div
@@ -613,7 +1103,9 @@ export function BunnyWorldsGame({
             لعبة الأرنب ومغامرة العوالم
           </span>
           <span className="hidden sm:inline text-xs text-slate-400 whitespace-nowrap">
-            {completedCount} / 50 مرحلة مكتملة
+            {isOnlineMode && roomState
+              ? `غرفة أونلاين: ${roomState.roomCode} · ${roomState.players.length} لاعبين`
+              : `${completedCount} / 50 مرحلة مكتملة`}
           </span>
         </div>
 
@@ -623,6 +1115,22 @@ export function BunnyWorldsGame({
             <span aria-hidden="true" className="text-slate-600">·</span>
             <span className="text-amber-400">ذهب: {save.totalGold}</span>
           </div>
+
+          {roomState && !standaloneMode && (
+            <button
+              type="button"
+              onClick={() => void handleToggleMic()}
+              aria-label={micEnabled ? 'كتم المايك' : 'تشغيل المايك للتحدث'}
+              className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors whitespace-nowrap ${
+                micEnabled
+                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                  : 'border-white/10 bg-[#141827] text-slate-200 hover:bg-[#1C2236]'
+              }`}
+            >
+              {micEnabled ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+              <span className="hidden sm:inline">{micEnabled ? 'المايك شغّال' : 'تشغيل المايك'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -641,6 +1149,8 @@ export function BunnyWorldsGame({
                 if (standaloneMode) {
                   setScreen('MENU');
                 } else {
+                  voiceManagerRef.current?.destroy();
+                  mpClientRef.current?.disconnect();
                   onClose();
                 }
               }}
@@ -658,8 +1168,8 @@ export function BunnyWorldsGame({
       <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-3 sm:p-6">
         {screen === 'MENU' && (
           <div className="w-full max-w-4xl overflow-hidden rounded-2xl border border-white/15 bg-[#121624] shadow-2xl">
-            <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
-              <div className="relative md:col-span-7 aspect-video md:aspect-auto">
+            <div className="grid grid-cols-1 items-stretch md:grid-cols-12">
+              <div className="relative aspect-video md:col-span-7 md:aspect-auto">
                 <img
                   src={coverImage}
                   alt="غلاف لعبة الأرنب ومغامرة العوالم"
@@ -671,13 +1181,13 @@ export function BunnyWorldsGame({
                 />
               </div>
 
-              <div className="flex flex-col justify-between gap-6 p-6 md:col-span-5 sm:p-8">
+              <div className="flex flex-col justify-between gap-6 p-6 sm:p-8 md:col-span-5">
                 <div>
                   <h2 className="font-display text-2xl font-bold text-white sm:text-3xl">
                     مغامرة الأرنب الأبيض
                   </h2>
                   <p className="mt-2 text-sm leading-relaxed text-slate-300">
-                    اقفز بين المنصات عبر 5 عوالم و50 مرحلة، اجمع الجزر والذهب، وتفادَ الأشواك للوصول إلى البوابة.
+                    اقفز بين المنصات عبر 5 عوالم و50 مرحلة، اجمع الجزر والذهب، أو نافس أصدقاءك أونلاين عبر رمز الغرفة.
                   </p>
                   <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-400">
                     <span>الزي الحالي: {activeOutfit.nameAr}</span>
@@ -689,12 +1199,28 @@ export function BunnyWorldsGame({
                 <div className="flex flex-col gap-3">
                   <button
                     type="button"
-                    onClick={() => startStage(selectedWorld, save.unlockedLevelByWorld[selectedWorld] ?? 1)}
+                    onClick={() =>
+                      startStage(selectedWorld, save.unlockedLevelByWorld[selectedWorld] ?? 1, false)
+                    }
                     className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3 font-display text-base font-bold text-[#141023] transition-transform hover:-translate-y-0.5 hover:bg-amber-300"
                   >
                     <Play className="h-5 w-5 fill-current" />
-                    <span>بدء اللعب</span>
+                    <span>بدء اللعب الفردي</span>
                   </button>
+
+                  {!standaloneMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOnlineError(null);
+                        setScreen('ONLINE_LOBBY');
+                      }}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-5 py-2.5 font-display text-sm font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 hover:text-white"
+                    >
+                      <Globe className="h-4 w-4 text-cyan-300" />
+                      <span>لعب أونلاين برمز الغرفة</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -720,12 +1246,335 @@ export function BunnyWorldsGame({
                       className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#181D2F] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-[#20263D]"
                     >
                       <Trophy className="h-4 w-4 text-amber-400" />
-                      <span>الإنجازات ({save.unlockedAchievements.length}/{ACHIEVEMENTS.length})</span>
+                      <span>
+                        الإنجازات ({save.unlockedAchievements.length}/{ACHIEVEMENTS.length})
+                      </span>
                     </button>
                   </div>
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {screen === 'ONLINE_LOBBY' && (
+          <div className="w-full max-w-4xl rounded-2xl border border-white/15 bg-[#121624] p-6 sm:p-8">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-white">
+                  اللعب أونلاين عبر رمز الغرفة
+                </h2>
+                <p className="mt-1 text-sm text-slate-400">
+                  أنشئ غرفة برمز خاص وشاركه مع أصدقائك أو انضم مباشرةً بالرمز.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleLeaveOnlineRoom}
+                className="min-h-[40px] rounded-xl border border-white/15 bg-[#181D2F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#222942]"
+              >
+                رجوع للقائمة
+              </button>
+            </div>
+
+            {onlineError && (
+              <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs font-semibold text-rose-200">
+                {onlineError}
+              </div>
+            )}
+
+            {!roomState ? (
+              <div className="mt-6 space-y-6">
+                <div>
+                  <label
+                    htmlFor="online-player-name"
+                    className="block text-xs font-semibold text-slate-300"
+                  >
+                    اسمك في اللعبة
+                  </label>
+                  <input
+                    id="online-player-name"
+                    type="text"
+                    maxLength={16}
+                    value={playerName}
+                    onChange={(e) => setPlayerName(e.target.value)}
+                    placeholder="اكتب اسمك هنا"
+                    className="mt-2 w-full max-w-sm rounded-xl border border-white/15 bg-[#181D2F] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {/* Create Room with Code */}
+                  <div className="flex flex-col justify-between rounded-2xl border border-cyan-400/30 bg-[#161D30] p-6">
+                    <div>
+                      <h3 className="font-display text-lg font-bold text-white">
+                        إنشاء غرفة جديدة برمز
+                      </h3>
+                      <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                        تنشئ غرفة خاصة ويعطيك الخادم رمزاً من 4 أحرف لتعطيه لأصدقائك للانضمام إليك.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCreateRoom}
+                      className="mt-5 inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-cyan-400 px-5 py-2.5 font-display text-sm font-bold text-[#071520] transition-transform hover:-translate-y-0.5 hover:bg-cyan-300"
+                    >
+                      <Users className="h-4 w-4" />
+                      <span>إنشاء غرفة الآن</span>
+                    </button>
+                  </div>
+
+                  {/* Join Room by Code */}
+                  <div className="flex flex-col justify-between rounded-2xl border border-white/15 bg-[#161B2C] p-6">
+                    <div>
+                      <h3 className="font-display text-lg font-bold text-white">
+                        الانضمام برمز الغرفة
+                      </h3>
+                      <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                        أدخل رمز الغرفة الذي أرسله لك صديقك للدخول إلى نفس المرحلة معه فوراً.
+                      </p>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        maxLength={8}
+                        value={joinCodeInput}
+                        onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                        placeholder="ABCD"
+                        className="mt-3 w-full rounded-xl border border-white/15 bg-[#0F1320] px-4 py-2.5 text-center font-mono text-lg font-bold tracking-widest text-amber-300 uppercase placeholder-slate-600 focus:border-amber-400 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleJoinRoomByCode}
+                      className="mt-4 inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-2.5 font-display text-sm font-bold text-[#141023] transition-transform hover:-translate-y-0.5 hover:bg-amber-300"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      <span>دخول الغرفة بالرمز</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-6 space-y-6">
+                {/* Active Room Header & Copyable Code */}
+                <div className="flex flex-col items-center justify-between gap-4 rounded-2xl border border-cyan-400/35 bg-[#161E31] p-5 sm:flex-row">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs text-cyan-300">
+                      <span>{wsConnected ? 'متصل بالخادم مباشرة' : 'جاري إعادة الاتصال...'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{roomState.players.length} / 16 لاعباً</span>
+                    </div>
+                    <div className="mt-1 flex items-center gap-3">
+                      <span className="text-sm text-slate-300">رمز الغرفة:</span>
+                      <span
+                        dir="ltr"
+                        className="rounded-xl border border-amber-400/40 bg-[#0D101B] px-4 py-1.5 font-mono text-2xl font-bold tracking-widest text-amber-300"
+                      >
+                        {roomState.roomCode}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyRoomCode()}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/15 bg-[#1D253C] px-4 py-2 text-xs font-bold text-white hover:bg-[#27314F]"
+                  >
+                    {codeCopied ? (
+                      <>
+                        <Check className="h-4 w-4 text-emerald-400" />
+                        <span>تم نسخ الرمز</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-4 w-4 text-cyan-300" />
+                        <span>نسخ رمز الغرفة</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {micError && (
+                  <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs font-semibold text-rose-200">
+                    {micError}
+                  </div>
+                )}
+
+                {/* Players List + Live Lobby Chat & Mic */}
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                  <div className="lg:col-span-7">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display text-sm font-bold text-slate-200">
+                        اللاعبون داخل الغرفة
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleMic()}
+                        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
+                          micEnabled
+                            ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                            : 'border-white/15 bg-[#181D2F] text-slate-200 hover:bg-[#222942]'
+                        }`}
+                      >
+                        {micEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+                        <span>{micEnabled ? 'المايك يعمل (اضغط للكتم)' : 'فتح المايك للكلام'}</span>
+                      </button>
+                    </div>
+                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {roomState.players.map((p) => {
+                        const pOutfit = OUTFITS.find((o) => o.id === p.outfit) ?? OUTFITS[0];
+                        const isSelf = p.id === roomState.selfId;
+                        const isHost = p.id === roomState.hostId;
+                        const isTalking = Boolean(speakingSet[p.id]);
+                        return (
+                          <div
+                            key={p.id}
+                            className={`flex items-center justify-between rounded-xl border px-4 py-3 ${
+                              isTalking
+                                ? 'border-emerald-400 bg-emerald-500/15'
+                                : isSelf
+                                ? 'border-amber-400/40 bg-amber-400/10'
+                                : 'border-white/10 bg-[#181D2F]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className="h-3.5 w-3.5 rounded-full border border-white/40"
+                                style={{ backgroundColor: pOutfit.accentColor }}
+                              />
+                              <span className="text-sm font-bold text-white">{p.name}</span>
+                              {isTalking && (
+                                <Mic className="h-3.5 w-3.5 text-emerald-400" aria-label="يتحدث الآن" />
+                              )}
+                            </div>
+                            <span className="text-xs text-slate-400">
+                              {isHost ? 'المضيف' : isSelf ? 'أنت' : pOutfit.nameAr}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Lobby Text Chat */}
+                  <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#161B2B] p-4 lg:col-span-5">
+                    <div className="flex items-center gap-2 border-b border-white/10 pb-2 text-xs font-bold text-slate-200">
+                      <MessageSquare className="h-4 w-4 text-cyan-300" />
+                      <span>دردشة الغرفة</span>
+                    </div>
+                    <div className="my-3 flex h-36 flex-col gap-2 overflow-y-auto pr-1 text-xs">
+                      {chatMessages.length === 0 ? (
+                        <span className="text-slate-500">
+                          لا توجد رسائل بعد — اكتب رسالة أو افتح المايك للتحدث مع أصدقائك.
+                        </span>
+                      ) : (
+                        chatMessages.map((msg) => (
+                          <div key={msg.id} className="rounded-lg bg-[#1D2439] px-3 py-1.5">
+                            <span className="font-bold text-amber-300">{msg.senderName}: </span>
+                            <span className="text-slate-100">{msg.text}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <form onSubmit={handleSendChat} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={chatInput}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        placeholder="اكتب رسالة هنا..."
+                        className="min-w-0 flex-1 rounded-xl border border-white/15 bg-[#0F1320] px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        aria-label="إرسال الرسالة"
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-400 text-[#071520] hover:bg-cyan-300"
+                      >
+                        <Send className="h-4 w-4" />
+                      </button>
+                    </form>
+                  </div>
+                </div>
+
+                {/* Stage Selection (Host Controls) */}
+                <div className="rounded-xl border border-white/10 bg-[#161B2B] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold text-white">
+                      العالم والمرحلة المختارة للسباق
+                    </h3>
+                    <span className="text-xs text-slate-400">
+                      {isRoomHost
+                        ? 'أنت المضيف — يمكنك اختيار العالم والمرحلة وبدء اللعب'
+                        : 'بانتظار المضيف لبدء المرحلة'}
+                    </span>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    {WORLDS.map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        disabled={!isRoomHost}
+                        onClick={() =>
+                          mpClientRef.current?.send({
+                            type: 'room:update_stage',
+                            worldId: w.id,
+                            levelNumber: roomState.levelNumber,
+                          })
+                        }
+                        className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+                          roomState.worldId === w.id
+                            ? 'border-amber-400 bg-amber-400/15 text-white'
+                            : 'border-white/10 bg-[#1C2237] text-slate-300'
+                        } disabled:opacity-75`}
+                      >
+                        {w.nameAr}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {Array.from({ length: 10 }, (_, idx) => {
+                      const num = idx + 1;
+                      return (
+                        <button
+                          key={num}
+                          type="button"
+                          disabled={!isRoomHost}
+                          onClick={() =>
+                            mpClientRef.current?.send({
+                              type: 'room:update_stage',
+                              worldId: roomState.worldId,
+                              levelNumber: num,
+                            })
+                          }
+                          className={`h-9 min-w-[40px] rounded-lg border px-2.5 text-xs font-bold tabular-nums ${
+                            roomState.levelNumber === num
+                              ? 'border-cyan-400 bg-cyan-400/20 text-white'
+                              : 'border-white/10 bg-[#1C2237] text-slate-300'
+                          } disabled:opacity-75`}
+                        >
+                          {num}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {isRoomHost && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => mpClientRef.current?.send({ type: 'room:start' })}
+                      className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-amber-400 px-7 py-3 font-display text-base font-bold text-[#141023] shadow-[0_4px_0_#92400E] hover:bg-amber-300"
+                    >
+                      <Play className="h-5 w-5 fill-current" />
+                      <span>ابدأ اللعب أونلاين الآن</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -749,7 +1598,6 @@ export function BunnyWorldsGame({
               </button>
             </div>
 
-            {/* World Selector Tabs */}
             <div className="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-5">
               {WORLDS.map((w) => {
                 const isSelected = w.id === selectedWorld;
@@ -764,7 +1612,7 @@ export function BunnyWorldsGame({
                         : 'border-white/10 bg-[#181D2F] text-slate-300 hover:border-white/25'
                     }`}
                   >
-                    <span className="text-xs font-mono text-amber-300 tabular-nums">
+                    <span className="font-mono text-xs text-amber-300 tabular-nums">
                       0{w.order}
                     </span>
                     <span className="mt-0.5 font-display text-sm font-bold whitespace-nowrap">
@@ -775,7 +1623,6 @@ export function BunnyWorldsGame({
               })}
             </div>
 
-            {/* Selected World Info + 10 Stages */}
             <div className="mt-6 rounded-xl border border-white/10 bg-[#161B2B] p-5">
               <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
                 <div>
@@ -802,7 +1649,7 @@ export function BunnyWorldsGame({
                       key={stageNum}
                       type="button"
                       disabled={!unlocked}
-                      onClick={() => startStage(selectedWorld, stageNum)}
+                      onClick={() => startStage(selectedWorld, stageNum, false)}
                       className={`flex min-h-[56px] items-center justify-between rounded-xl border px-4 py-3 text-sm font-bold transition-colors ${
                         unlocked
                           ? done
@@ -831,9 +1678,7 @@ export function BunnyWorldsGame({
           <div className="w-full max-w-4xl rounded-2xl border border-white/15 bg-[#121624] p-6 sm:p-8">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <h2 className="font-display text-2xl font-bold text-white">
-                  أزياء الأرنب
-                </h2>
+                <h2 className="font-display text-2xl font-bold text-white">أزياء الأرنب</h2>
                 <p className="mt-1 text-sm text-slate-400">
                   استخدم القطع الذهبية التي جمعتها لفتح أزياء مميزة للأرنب.
                 </p>
@@ -913,9 +1758,7 @@ export function BunnyWorldsGame({
           <div className="w-full max-w-4xl rounded-2xl border border-white/15 bg-[#121624] p-6 sm:p-8">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <h2 className="font-display text-2xl font-bold text-white">
-                  الإنجازات
-                </h2>
+                <h2 className="font-display text-2xl font-bold text-white">الإنجازات</h2>
                 <p className="mt-1 text-sm text-slate-400">
                   أكمل التحديات داخل العوالم الخمسة لفتح جميع الأوسمة.
                 </p>
@@ -943,7 +1786,9 @@ export function BunnyWorldsGame({
                   >
                     <div
                       className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                        unlocked ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/5 text-slate-500'
+                        unlocked
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-white/5 text-slate-500'
                       }`}
                     >
                       <Award className="h-5 w-5" />
@@ -973,19 +1818,29 @@ export function BunnyWorldsGame({
           <div className="flex w-full max-w-[900px] flex-col gap-3">
             {/* In-Game HUD */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#121624] px-4 py-2.5">
-              <div className="flex items-center gap-3 text-xs sm:text-sm font-semibold">
+              <div className="flex items-center gap-3 text-xs font-semibold sm:text-sm">
                 <span className="text-white whitespace-nowrap">
                   {currentWorldConfig.nameAr} · مرحلة{' '}
                   <span className="tabular-nums">{currentLevelNum}/10</span>
                 </span>
+                {isOnlineMode && roomState && (
+                  <span className="text-xs text-cyan-300 whitespace-nowrap">
+                    · رمز {roomState.roomCode}
+                  </span>
+                )}
               </div>
 
-              <div className="flex items-center gap-4 text-xs sm:text-sm font-bold tabular-nums">
-                <div className="flex items-center gap-1 text-rose-400" aria-label={`الحياة ${hudHearts}`}>
+              <div className="flex items-center gap-4 text-xs font-bold tabular-nums sm:text-sm">
+                <div
+                  className="flex items-center gap-1 text-rose-400"
+                  aria-label={`الحياة ${hudHearts}`}
+                >
                   {Array.from({ length: 3 }, (_, idx) => (
                     <Heart
                       key={idx}
-                      className={`h-4 w-4 ${idx < hudHearts ? 'fill-rose-500 text-rose-500' : 'text-slate-600'}`}
+                      className={`h-4 w-4 ${
+                        idx < hudHearts ? 'fill-rose-500 text-rose-500' : 'text-slate-600'
+                      }`}
                     />
                   ))}
                 </div>
@@ -1015,6 +1870,21 @@ export function BunnyWorldsGame({
               </div>
             </div>
 
+            {/* Online Live Player Strip */}
+            {isOnlineMode && roomState && (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-cyan-500/20 bg-[#101524] px-4 py-2 text-xs text-slate-300">
+                <span className="font-semibold text-cyan-300 whitespace-nowrap">
+                  المتسابقون:
+                </span>
+                {roomState.players.map((p) => (
+                  <span key={p.id} className="whitespace-nowrap tabular-nums">
+                    {p.name}: {p.carrots + p.gold}
+                    {p.finishRank ? ` (#${p.finishRank})` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+
             {/* 2D Canvas Viewport */}
             <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-black shadow-2xl">
               <canvas
@@ -1039,22 +1909,28 @@ export function BunnyWorldsGame({
                     >
                       متابعة اللعب
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => startStage(selectedWorld, currentLevelNum)}
-                      className="min-h-[44px] rounded-xl border border-white/15 bg-[#181D2F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#222942]"
-                    >
-                      إعادة المرحلة
-                    </button>
+                    {!isOnlineMode && (
+                      <button
+                        type="button"
+                        onClick={() => startStage(selectedWorld, currentLevelNum, false)}
+                        className="min-h-[44px] rounded-xl border border-white/15 bg-[#181D2F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#222942]"
+                      >
+                        إعادة المرحلة
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
                         gameAudio.stopMusic();
-                        setScreen('MENU');
+                        if (isOnlineMode) {
+                          setScreen('ONLINE_LOBBY');
+                        } else {
+                          setScreen('MENU');
+                        }
                       }}
                       className="min-h-[44px] rounded-xl border border-white/15 bg-[#181D2F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#222942]"
                     >
-                      القائمة الرئيسية
+                      {isOnlineMode ? 'العودة للغرفة' : 'القائمة الرئيسية'}
                     </button>
                   </div>
                 </div>
@@ -1065,7 +1941,9 @@ export function BunnyWorldsGame({
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-[#0B0D14]/90 p-6 text-center backdrop-blur-sm">
                   <Trophy className="h-12 w-12 text-amber-400" />
                   <h3 className="font-display text-2xl font-bold text-white sm:text-3xl">
-                    أحسنت! اكتملت المرحلة {currentLevelNum}
+                    {isOnlineMode && myOnlineRank
+                      ? `وصلت إلى البوابة في المركز #${myOnlineRank}!`
+                      : `أحسنت! اكتملت المرحلة ${currentLevelNum}`}
                   </h3>
                   <p className="text-sm text-slate-300 tabular-nums">
                     جمعت {hudCarrots} جزر و {hudGold} ذهب في {currentWorldConfig.nameAr}
@@ -1076,37 +1954,64 @@ export function BunnyWorldsGame({
                     </p>
                   )}
                   <div className="flex flex-wrap items-center justify-center gap-3">
-                    {currentLevelNum < 10 ? (
-                      <button
-                        type="button"
-                        onClick={() => startStage(selectedWorld, currentLevelNum + 1)}
-                        className="min-h-[44px] rounded-xl bg-amber-400 px-6 py-2.5 text-sm font-bold text-[#141023] hover:bg-amber-300"
-                      >
-                        المرحلة التالية
-                      </button>
+                    {isOnlineMode ? (
+                      <>
+                        {isRoomHost && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              mpClientRef.current?.send({ type: 'room:back_to_lobby' })
+                            }
+                            className="min-h-[44px] rounded-xl bg-cyan-400 px-6 py-2.5 text-sm font-bold text-[#071520] hover:bg-cyan-300"
+                          >
+                            إرجاع الغرفة لاختيار المرحلة التالية
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleLeaveOnlineRoom}
+                          className="min-h-[44px] rounded-xl border border-white/15 bg-[#181D2F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#222942]"
+                        >
+                          مغادرة الغرفة
+                        </button>
+                      </>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setScreen('WORLDS')}
-                        className="min-h-[44px] rounded-xl bg-amber-400 px-6 py-2.5 text-sm font-bold text-[#141023] hover:bg-amber-300"
-                      >
-                        اختر العالم التالي
-                      </button>
+                      <>
+                        {currentLevelNum < 10 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              startStage(selectedWorld, currentLevelNum + 1, false)
+                            }
+                            className="min-h-[44px] rounded-xl bg-amber-400 px-6 py-2.5 text-sm font-bold text-[#141023] hover:bg-amber-300"
+                          >
+                            المرحلة التالية
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setScreen('WORLDS')}
+                            className="min-h-[44px] rounded-xl bg-amber-400 px-6 py-2.5 text-sm font-bold text-[#141023] hover:bg-amber-300"
+                          >
+                            اختر العالم التالي
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => startStage(selectedWorld, currentLevelNum, false)}
+                          className="min-h-[44px] rounded-xl border border-white/15 bg-[#181D2F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#222942]"
+                        >
+                          إعادة اللعب
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setScreen('MENU')}
+                          className="min-h-[44px] rounded-xl border border-white/15 bg-[#181D2F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#222942]"
+                        >
+                          القائمة الرئيسية
+                        </button>
+                      </>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => startStage(selectedWorld, currentLevelNum)}
-                      className="min-h-[44px] rounded-xl border border-white/15 bg-[#181D2F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#222942]"
-                    >
-                      إعادة اللعب
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setScreen('MENU')}
-                      className="min-h-[44px] rounded-xl border border-white/15 bg-[#181D2F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#222942]"
-                    >
-                      القائمة الرئيسية
-                    </button>
                   </div>
                 </div>
               )}
@@ -1123,7 +2028,7 @@ export function BunnyWorldsGame({
                   <div className="flex flex-wrap items-center justify-center gap-3">
                     <button
                       type="button"
-                      onClick={() => startStage(selectedWorld, currentLevelNum)}
+                      onClick={() => startStage(selectedWorld, currentLevelNum, false)}
                       className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-amber-400 px-6 py-2.5 text-sm font-bold text-[#141023] hover:bg-amber-300"
                     >
                       <RotateCcw className="h-4 w-4" />
@@ -1211,6 +2116,50 @@ export function BunnyWorldsGame({
                 <span>قفز</span>
               </button>
             </div>
+
+            {/* In-Game Online Voice Error + Quick Text Chat */}
+            {isOnlineMode && roomState && (
+              <div className="rounded-xl border border-white/10 bg-[#121624] p-3">
+                {micError && (
+                  <p className="mb-2 text-xs font-semibold text-rose-300">{micError}</p>
+                )}
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div className="flex flex-1 flex-wrap items-center gap-2 overflow-hidden text-xs">
+                    <span className="font-bold text-cyan-300 whitespace-nowrap">الدردشة:</span>
+                    {chatMessages.length === 0 ? (
+                      <span className="text-slate-500">اكتب رسالة لتظهر فوق رأس الأرنب...</span>
+                    ) : (
+                      chatMessages.slice(-2).map((msg) => (
+                        <span
+                          key={msg.id}
+                          className="truncate max-w-[260px] rounded-lg bg-[#1A2033] px-2.5 py-1 text-slate-200"
+                        >
+                          <strong className="text-amber-300">{msg.senderName}:</strong> {msg.text}
+                        </span>
+                      ))
+                    )}
+                  </div>
+
+                  <form onSubmit={handleSendChat} className="flex items-center gap-2 sm:w-80">
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder="اكتب رسالة للغرفة..."
+                      className="min-w-0 flex-1 rounded-xl border border-white/15 bg-[#0D101B] px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      aria-label="إرسال"
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-400 text-[#071520] hover:bg-cyan-300"
+                    >
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </form>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

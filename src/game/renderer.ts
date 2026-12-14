@@ -581,3 +581,80 @@ export function drawParticles(ctx: CanvasRenderingContext2D, particles: Particle
   }
   ctx.globalAlpha = 1;
 }
+
+export function drawPlayerNameTag(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  name: string,
+  finishRank: number | null,
+  isSelf = false,
+  isSpeaking = false,
+  chatText?: string
+) {
+  const label = finishRank ? `${name} (#${finishRank})` : name;
+  ctx.save();
+  ctx.font = 'bold 11px "IBM Plex Sans Arabic", system-ui, sans-serif';
+  const metrics = ctx.measureText(label);
+  const padX = 8;
+  const speakingExtra = isSpeaking ? 14 : 0;
+  const tagW = Math.max(40, metrics.width + padX * 2 + speakingExtra);
+  const tagH = 21;
+  const cx = x + w / 2;
+  const tx = cx - tagW / 2;
+  const ty = y - 38;
+
+  ctx.fillStyle = isSelf ? 'rgba(245, 158, 11, 0.94)' : 'rgba(15, 23, 42, 0.88)';
+  ctx.beginPath();
+  ctx.roundRect(tx, ty, tagW, tagH, 7);
+  ctx.fill();
+
+  ctx.strokeStyle = isSpeaking
+    ? '#22C55E'
+    : isSelf
+    ? 'rgba(255, 255, 255, 0.7)'
+    : 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = isSpeaking ? 2 : 1;
+  ctx.stroke();
+
+  if (isSpeaking) {
+    ctx.fillStyle = '#22C55E';
+    ctx.beginPath();
+    ctx.arc(tx + 9, ty + tagH / 2, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = isSelf ? '#141023' : '#F8FAFC';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, cx + (isSpeaking ? 5 : 0), ty + tagH / 2 + 0.5);
+
+  // Optional floating text chat speech bubble
+  if (chatText) {
+    const snippet = chatText.length > 26 ? `${chatText.slice(0, 26)}...` : chatText;
+    ctx.font = '600 11px "IBM Plex Sans Arabic", system-ui, sans-serif';
+    const bWidth = Math.min(180, Math.max(46, ctx.measureText(snippet).width + 16));
+    const bHeight = 22;
+    const bx = cx - bWidth / 2;
+    const by = ty - 28;
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bWidth, bHeight, 8);
+    ctx.fill();
+
+    // Small triangle pointer
+    ctx.beginPath();
+    ctx.moveTo(cx - 4, by + bHeight);
+    ctx.lineTo(cx + 4, by + bHeight);
+    ctx.lineTo(cx, by + bHeight + 5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#0F172A';
+    ctx.fillText(snippet, cx, by + bHeight / 2 + 0.5);
+  }
+
+  ctx.restore();
+}
