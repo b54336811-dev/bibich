@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import {
   Check,
-  Clock,
   Copy,
   ExternalLink,
   Gamepad2,
   Maximize2,
   Play,
+  Skull,
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -14,10 +14,12 @@ import { AnimatedDownloadButton } from './components/AnimatedDownloadButton';
 import { BunnyWorldsGame } from './components/BunnyWorldsGame';
 import { DecoratedPlayButton } from './components/DecoratedPlayButton';
 import { DownloadCenterModal } from './components/DownloadCenterModal';
+import { NightmareModeGame } from './components/NightmareModeGame';
 
 const GAME_URL = 'https://gd.games/games/cda9b07b-38f0-469b-b772-4617bcea1108';
 const GAME_ARTWORK = '/assets/aistudio/___________________________8dfca24b.png';
 const BUNNY_2D_COVER = '/src/assets/images/bunny_worlds_2d_cover_1797252360341.jpg';
+const NIGHTMARE_COVER = '/src/assets/images/nightmare_hospital_cover_1797269627080.jpg';
 
 interface WorldHighlight {
   index: string;
@@ -60,10 +62,12 @@ const WORLD_HIGHLIGHTS: WorldHighlight[] = [
 export default function App() {
   const [imageError, setImageError] = useState(false);
   const [bunnyCoverError, setBunnyCoverError] = useState(false);
+  const [horrorCoverError, setHorrorCoverError] = useState(false);
   const [copied, setCopied] = useState(false);
   const [siteCopied, setSiteCopied] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [bunnyGameOpen, setBunnyGameOpen] = useState(false);
+  const [nightmareOpen, setNightmareOpen] = useState(false);
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
 
   const handleCopyLink = async () => {
@@ -286,7 +290,7 @@ export default function App() {
           </div>
         </section>
 
-        {/* Section 3: Other Games (ألعاب أخرى) — 2 boxes: Right = Coming Soon, Left = Playable 2D Bunny Game */}
+        {/* Section 3: Other Games (ألعاب أخرى) — 2 boxes: Right = 3D Horror Mode, Left = Playable 2D Bunny Game */}
         <section
           id="other-games"
           className="border-t border-white/10 bg-[#0B0D14] py-16 md:py-20"
@@ -300,24 +304,66 @@ export default function App() {
                 ألعاب أخرى
               </h2>
               <p className="mt-2.5 text-base leading-relaxed text-slate-300">
-                جرّب لعبتنا الكرتونية الثنائية الأبعاد مباشرة في المتصفح، وترقّب المشاريع الجديدة القادمة قريباً.
+                اختر بين طور الرعب السينمائي ثلاثي الأبعاد أو لعبة الأرنب الكرتونية الثنائية الأبعاد مباشرة في المتصفح وأونلاين مع الأصدقاء.
               </p>
             </div>
 
             <div className="mt-8 grid grid-cols-1 items-stretch gap-6 lg:grid-cols-2">
-              {/* Right Box (first in RTL): Dark/Gray Coming Soon Box */}
-              <article className="flex flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#12151E] p-8 text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-[#1A1E2B] text-slate-300">
-                  <Clock className="h-7 w-7" />
+              {/* Right Box (first in RTL): 3D Horror Mode – NIGHTMARE MODE */}
+              <article className="flex flex-col overflow-hidden rounded-2xl border border-rose-500/35 bg-[#120D12] transition-colors hover:border-rose-500/70">
+                <div className="relative aspect-video w-full overflow-hidden bg-[#180E12]">
+                  {!horrorCoverError ? (
+                    <img
+                      src={NIGHTMARE_COVER}
+                      alt="طور الرعب NIGHTMARE MODE: مستشفى مهجور وسط الغابة ليلاً مع وحش بعيون متوهجة"
+                      referrerPolicy="no-referrer"
+                      onError={() => setHorrorCoverError(true)}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#230B10] to-[#0B090D]">
+                      <Skull className="h-12 w-12 text-rose-500" />
+                    </div>
+                  )}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#120D12] to-transparent"
+                  />
                 </div>
-                <h3 className="mt-5 font-display text-2xl font-bold text-white">
-                  ستنزل قريباً
-                </h3>
-                <p className="mt-2.5 max-w-sm text-sm leading-relaxed text-slate-400">
-                  لعبة جديدة قيد التطوير والتجهيز حالياً. سيتم نشرها وإضافتها هنا فور اكتمالها.
-                </p>
-                <div className="mt-6 text-xs text-slate-500">
-                  مشروع قادم · قيد التطوير
+
+                <div className="flex flex-1 flex-col justify-between p-6">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-rose-400">
+                      <span>رعب ثلاثي الأبعاد 3D</span>
+                      <span aria-hidden="true">·</span>
+                      <span>تريلر سينمائي 60 ثانية</span>
+                      <span aria-hidden="true">·</span>
+                      <span>1–4 لاعبين أونلاين</span>
+                      <span aria-hidden="true">·</span>
+                      <span>5 أطوار</span>
+                    </div>
+                    <h3 className="mt-2 font-display text-xl font-bold text-white">
+                      طور الرعب – NIGHTMARE MODE
+                    </h3>
+                    <p className="mt-2 text-sm leading-relaxed text-slate-300">
+                      نجُ داخل مستشفى مهجور متعدد الطوابق أمام وحش ذكي يطاردك ويسمع خطواتك. اختبئ في الخزائن، شغّل المولد، واكتشف الملفات السرية للوصول إلى المختبر السري وباب الخروج.
+                    </p>
+                  </div>
+
+                  <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-4">
+                    <span className="text-xs text-slate-400">
+                      منظور الشخص الأول · صوتيات ومحادثة صوتية
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => setNightmareOpen(true)}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 font-display text-sm font-bold text-white shadow-[0_4px_0_#881337] transition-transform duration-150 hover:-translate-y-0.5 hover:bg-rose-500 active:translate-y-0 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-rose-400"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      <span>لعب الآن</span>
+                    </button>
+                  </div>
                 </div>
               </article>
 
@@ -490,6 +536,14 @@ export default function App() {
         <BunnyWorldsGame
           coverImage={BUNNY_2D_COVER}
           onClose={() => setBunnyGameOpen(false)}
+        />
+      )}
+
+      {/* Playable 3D Horror Mode – NIGHTMARE MODE Modal */}
+      {nightmareOpen && (
+        <NightmareModeGame
+          coverImage={NIGHTMARE_COVER}
+          onClose={() => setNightmareOpen(false)}
         />
       )}
 

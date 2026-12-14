@@ -13,6 +13,21 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const VALID_WORLDS = new Set(['forest', 'city', 'ocean', 'space', 'lava']);
 const VALID_OUTFITS = new Set(['classic', 'explorer', 'pirate', 'astronaut', 'inferno']);
 const VALID_EMOTES = new Set(['wave', 'carrot', 'trophy', 'fast']);
+const VALID_HORROR_MODES = new Set([
+  'easy',
+  'normal',
+  'slightly_hard',
+  'extreme',
+  'no_monster',
+]);
+const VALID_HORROR_AI_STATES = new Set([
+  'PATROL',
+  'SEARCH',
+  'CHASE',
+  'PAUSED_STALK',
+  'AMBUSH_VANISHED',
+]);
+const HORROR_COLORS = ['#38bdf8', '#f59e0b', '#34d399', '#f43f5e'];
 
 interface RoomPlayer {
   id: string;
@@ -42,14 +57,44 @@ interface RoomState {
   finishOrder: string[];
 }
 
+interface HorrorOnlinePlayer {
+  id: string;
+  name: string;
+  color: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hiding: boolean;
+  flashlightOn: boolean;
+  alive: boolean;
+  escaped: boolean;
+}
+
+interface HorrorRoomState {
+  code: string;
+  hostId: string;
+  difficulty: string;
+  status: 'LOBBY' | 'PLAYING';
+  players: Map<string, HorrorOnlinePlayer>;
+  collectedIds: Set<string>;
+  unlockedDoors: Set<string>;
+  generatorOn: boolean;
+  labOpened: boolean;
+  exitActivated: boolean;
+  exitTimerEnd: number | null;
+}
+
 interface ClientMeta {
   id: string;
+  roomKind: 'bunny' | 'horror' | null;
   roomCode: string | null;
   isAlive: boolean;
   lastChatAt: number;
 }
 
 const rooms = new Map<string, RoomState>();
+const horrorRooms = new Map<string, HorrorRoomState>();
 const socketsById = new Map<string, WebSocket>();
 const metaBySocket = new Map<WebSocket, ClientMeta>();
 
@@ -71,7 +116,7 @@ function generateRoomCode(): string {
   for (let i = 0; i < 4; i++) {
     code += chars[crypto.randomInt(0, chars.length)];
   }
-  return rooms.has(code) ? generateRoomCode() : code;
+  return rooms.has(code) || horrorRooms.has(code) ? generateRoomCode() : code;
 }
 
 function clampFinite(val: unknown, min: number, max: number, fallback = 0): number {
@@ -93,13 +138,35 @@ function serializeRoom(room: RoomState, selfId: string) {
   };
 }
 
+function serializeHorrorRoom(room: HorrorRoomState, selfId: string) {
+  return {
+    type: 'horror:room_state',
+    selfId,
+    roomCode: room.code,
+    hostId: room.hostId,
+    difficulty: room.difficulty,
+    status: room.status,
+    players: Array.from(room.players.values()),
+    collectedIds: Array.from(room.collectedIds),
+    unlockedDoors: Array.from(room.unlockedDoors),
+    generatorOn: room.generatorOn,
+    labOpened: room.labOpened,
+    exitActivated: room.exitActivated,
+    exitTimerEnd: room.exitTimerEnd,
+  };
+}
+
 function sendJson(ws: WebSocket, payload: unknown) {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
 }
 
-function broadcastRoom(room: RoomState, payload: unknown, excludeId?: string) {
+function broadcastRoom(
+  room: { players: Map<string, unknown> },
+  payload: unknown,
+  excludeId?: string
+) {
   const raw = JSON.stringify(payload);
   for (const playerId of room.players.keys()) {
     if (excludeId && playerId === excludeId) continue;
@@ -114,8 +181,34 @@ function removePlayerFromCurrentRoom(ws: WebSocket) {
   const meta = metaBySocket.get(ws);
   if (!meta || !meta.roomCode) return;
 
+  if (meta.roomKind === 'horror') {
+    const hRoom = horrorRooms.get(meta.roomCode);
+    meta.roomCode = null;
+    meta.roomKind = null;
+    if (!hRoom) return;
+
+    hRoom.players.delete(meta.id);
+    if (hRoom.players.size === 0) {
+      horrorRooms.delete(hRoom.code);
+      return;
+    }
+
+    if (hRoom.hostId === meta.id) {
+      const nextHost = hRoom.players.keys().next().value;
+      if (nextHost) hRoom.hostId = nextHost;
+    }
+
+    broadcastRoom(hRoom, {
+      type: 'horror:player_left',
+      playerId: meta.id,
+      hostId: hRoom.hostId,
+    });
+    return;
+  }
+
   const room = rooms.get(meta.roomCode);
   meta.roomCode = null;
+  meta.roomKind = null;
   if (!room) return;
 
   room.players.delete(meta.id);
@@ -179,7 +272,7 @@ async function startServer() {
   wss.on('connection', (ws) => {
     const playerId = crypto.randomUUID();
     socketsById.set(playerId, ws);
-    metaBySocket.set(ws, { id: playerId, roomCode: null, isAlive: true, lastChatAt: 0 });
+    metaBySocket.set(ws, { id: playerId, roomKind: null, roomCode: null, isAlive: true, lastChatAt: 0 });
 
     ws.on('pong', () => {
       const meta = metaBySocket.get(ws);
@@ -196,6 +289,68 @@ async function startServer() {
 
       const meta = metaBySocket.get(ws);
       if (!meta || typeof msg.type !== 'string') return;
+
+      if (msg.type === 'horror:join') {
+        removePlayerFromCurrentRoom(ws);
+
+        const wantsCreate = msg.create === true;
+        const requestedCode = sanitizeRoomCode(msg.roomCode);
+        if (!wantsCreate && !requestedCode) {
+          sendJson(ws, { type: 'error', message: 'أدخل رمز الغرفة الصحيح المكون من 4 أحرف.' });
+          return;
+        }
+        const targetCode = wantsCreate ? generateRoomCode() : (requestedCode as string);
+
+        let hRoom = horrorRooms.get(targetCode);
+        if (!hRoom) {
+          if (!wantsCreate) {
+            sendJson(ws, { type: 'error', message: 'لم يتم العثور على غرفة رعب بهذا الرمز.' });
+            return;
+          }
+          hRoom = {
+            code: targetCode,
+            hostId: playerId,
+            difficulty: 'normal',
+            status: 'LOBBY',
+            players: new Map(),
+            collectedIds: new Set(),
+            unlockedDoors: new Set(),
+            generatorOn: false,
+            labOpened: false,
+            exitActivated: false,
+            exitTimerEnd: null,
+          };
+          horrorRooms.set(targetCode, hRoom);
+        }
+
+        if (hRoom.players.size >= 4) {
+          sendJson(ws, { type: 'error', message: 'غرفة الرعب ممتلئة (الحد الأقصى 4 لاعبين).' });
+          return;
+        }
+
+        const color = HORROR_COLORS[hRoom.players.size % HORROR_COLORS.length];
+        const hPlayer: HorrorOnlinePlayer = {
+          id: playerId,
+          name: sanitizeName(msg.name),
+          color,
+          x: -1.5 + hRoom.players.size * 1.0,
+          y: 0,
+          z: 14.5,
+          yaw: 0,
+          hiding: false,
+          flashlightOn: true,
+          alive: true,
+          escaped: false,
+        };
+
+        hRoom.players.set(playerId, hPlayer);
+        meta.roomKind = 'horror';
+        meta.roomCode = hRoom.code;
+
+        sendJson(ws, serializeHorrorRoom(hRoom, playerId));
+        broadcastRoom(hRoom, { type: 'horror:player_joined', player: hPlayer }, playerId);
+        return;
+      }
 
       if (msg.type === 'room:join') {
         removePlayerFromCurrentRoom(ws);
@@ -259,6 +414,7 @@ async function startServer() {
         };
 
         room.players.set(playerId, player);
+        meta.roomKind = 'bunny';
         meta.roomCode = room.code;
 
         sendJson(ws, serializeRoom(room, playerId));
@@ -267,10 +423,235 @@ async function startServer() {
       }
 
       if (!meta.roomCode) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room) return;
-      const player = room.players.get(meta.id);
-      if (!player) return;
+
+      // --- Shared Chat & WebRTC Voice Signaling (works for both Bunny 2D & Horror 3D rooms) ---
+      const activeRoom =
+        meta.roomKind === 'horror' ? horrorRooms.get(meta.roomCode) : rooms.get(meta.roomCode);
+      if (!activeRoom) return;
+      const activeSender = activeRoom.players.get(meta.id) as { id: string; name: string } | undefined;
+      if (!activeSender) return;
+
+      if (msg.type === 'chat:send') {
+        const now = Date.now();
+        if (now - meta.lastChatAt < 350) return;
+        if (typeof msg.text !== 'string') return;
+        const cleanText = msg.text.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 120);
+        if (!cleanText) return;
+        meta.lastChatAt = now;
+
+        broadcastRoom(activeRoom, {
+          type: 'chat:message',
+          id: crypto.randomUUID(),
+          playerId: activeSender.id,
+          senderName: activeSender.name,
+          text: cleanText,
+          timestamp: now,
+        });
+        return;
+      }
+
+      if (msg.type === 'voice:speaking') {
+        broadcastRoom(
+          activeRoom,
+          {
+            type: 'voice:speaking_changed',
+            playerId: activeSender.id,
+            speaking: Boolean(msg.speaking),
+          },
+          activeSender.id
+        );
+        return;
+      }
+
+      if (msg.type === 'rtc:signal') {
+        if (typeof msg.targetId !== 'string' || !activeRoom.players.has(msg.targetId)) return;
+        if (msg.targetId === activeSender.id) return;
+        const targetSock = socketsById.get(msg.targetId);
+        if (!targetSock) return;
+
+        sendJson(targetSock, {
+          type: 'rtc:signal',
+          fromId: activeSender.id,
+          signalType: msg.signalType,
+          sdp: msg.sdp,
+          candidate: msg.candidate,
+        });
+        return;
+      }
+
+      // --- 3D Horror Room Events ---
+      if (meta.roomKind === 'horror') {
+        const hRoom = activeRoom as HorrorRoomState;
+        const hPlayer = activeSender as HorrorOnlinePlayer;
+
+        if (msg.type === 'horror:update_mode') {
+          if (hRoom.hostId !== meta.id) return;
+          if (typeof msg.difficulty === 'string' && VALID_HORROR_MODES.has(msg.difficulty)) {
+            hRoom.difficulty = msg.difficulty;
+            for (const p of hRoom.players.values()) {
+              const targetSock = socketsById.get(p.id);
+              if (targetSock) sendJson(targetSock, serializeHorrorRoom(hRoom, p.id));
+            }
+          }
+          return;
+        }
+
+        if (msg.type === 'horror:start') {
+          if (hRoom.hostId !== meta.id) return;
+          hRoom.status = 'PLAYING';
+          hRoom.collectedIds.clear();
+          hRoom.unlockedDoors.clear();
+          hRoom.generatorOn = false;
+          hRoom.labOpened = false;
+          hRoom.exitActivated = false;
+          hRoom.exitTimerEnd = null;
+          let idx = 0;
+          for (const p of hRoom.players.values()) {
+            p.x = -1.5 + idx * 1.0;
+            p.y = 0;
+            p.z = 14.5;
+            p.yaw = 0;
+            p.hiding = false;
+            p.flashlightOn = true;
+            p.alive = true;
+            p.escaped = false;
+            idx++;
+          }
+          broadcastRoom(hRoom, {
+            type: 'horror:started',
+            difficulty: hRoom.difficulty,
+            players: Array.from(hRoom.players.values()),
+          });
+          return;
+        }
+
+        if (msg.type === 'horror:back_to_lobby') {
+          if (hRoom.hostId !== meta.id) return;
+          hRoom.status = 'LOBBY';
+          for (const p of hRoom.players.values()) {
+            const targetSock = socketsById.get(p.id);
+            if (targetSock) sendJson(targetSock, serializeHorrorRoom(hRoom, p.id));
+          }
+          return;
+        }
+
+        if (msg.type === 'horror:move') {
+          hPlayer.x = clampFinite(msg.x, -30, 30, hPlayer.x);
+          hPlayer.y = clampFinite(msg.y, 0, 10, hPlayer.y);
+          hPlayer.z = clampFinite(msg.z, -30, 30, hPlayer.z);
+          hPlayer.yaw = clampFinite(msg.yaw, -100, 100, hPlayer.yaw);
+          hPlayer.hiding = Boolean(msg.hiding);
+          hPlayer.flashlightOn = Boolean(msg.flashlightOn);
+          hPlayer.alive = Boolean(msg.alive);
+          hPlayer.escaped = Boolean(msg.escaped);
+
+          broadcastRoom(
+            hRoom,
+            {
+              type: 'horror:player_moved',
+              playerId: hPlayer.id,
+              x: hPlayer.x,
+              y: hPlayer.y,
+              z: hPlayer.z,
+              yaw: hPlayer.yaw,
+              hiding: hPlayer.hiding,
+              flashlightOn: hPlayer.flashlightOn,
+              alive: hPlayer.alive,
+              escaped: hPlayer.escaped,
+            },
+            hPlayer.id
+          );
+          return;
+        }
+
+        if (msg.type === 'horror:pickup') {
+          if (typeof msg.itemId !== 'string' || msg.itemId.length > 40) return;
+          if (hRoom.collectedIds.has(msg.itemId)) return;
+          hRoom.collectedIds.add(msg.itemId);
+          broadcastRoom(hRoom, {
+            type: 'horror:picked_up',
+            itemId: msg.itemId,
+            playerId: hPlayer.id,
+            playerName: hPlayer.name,
+          });
+          return;
+        }
+
+        if (msg.type === 'horror:unlock_door') {
+          if (typeof msg.doorId !== 'string' || msg.doorId.length > 40) return;
+          if (hRoom.unlockedDoors.has(msg.doorId)) return;
+          hRoom.unlockedDoors.add(msg.doorId);
+          broadcastRoom(hRoom, { type: 'horror:door_unlocked', doorId: msg.doorId });
+          return;
+        }
+
+        if (msg.type === 'horror:generator_on') {
+          if (hRoom.generatorOn) return;
+          hRoom.generatorOn = true;
+          broadcastRoom(hRoom, {
+            type: 'horror:generator_started',
+            playerName: hPlayer.name,
+          });
+          return;
+        }
+
+        if (msg.type === 'horror:lab_open') {
+          if (hRoom.labOpened) return;
+          hRoom.labOpened = true;
+          broadcastRoom(hRoom, {
+            type: 'horror:lab_opened',
+            playerName: hPlayer.name,
+          });
+          return;
+        }
+
+        if (msg.type === 'horror:activate_exit') {
+          if (hRoom.exitActivated) return;
+          hRoom.exitActivated = true;
+          const dur = clampFinite(msg.durationSec, 30, 300, 90);
+          hRoom.exitTimerEnd = Date.now() + dur * 1000;
+          broadcastRoom(hRoom, {
+            type: 'horror:exit_started',
+            timerEnd: hRoom.exitTimerEnd,
+          });
+          return;
+        }
+
+        if (msg.type === 'horror:monster_sync') {
+          if (hRoom.hostId !== meta.id) return;
+          const aiState =
+            typeof msg.aiState === 'string' && VALID_HORROR_AI_STATES.has(msg.aiState)
+              ? msg.aiState
+              : 'PATROL';
+          broadcastRoom(
+            hRoom,
+            {
+              type: 'horror:monster_synced',
+              x: clampFinite(msg.x, -30, 30, 0),
+              y: clampFinite(msg.y, 0, 10, 0),
+              z: clampFinite(msg.z, -30, 30, -14),
+              yaw: clampFinite(msg.yaw, -100, 100, 0),
+              aiState,
+            },
+            meta.id
+          );
+          return;
+        }
+
+        if (msg.type === 'horror:end_game') {
+          const ending =
+            msg.ending === 'secret' || msg.ending === 'gameover' ? msg.ending : 'normal';
+          hRoom.status = 'LOBBY';
+          broadcastRoom(hRoom, { type: 'horror:ended', ending });
+          return;
+        }
+
+        return;
+      }
+
+      // --- 2D Bunny Room Events ---
+      const room = activeRoom as RoomState;
+      const player = activeSender as RoomPlayer;
 
       if (msg.type === 'room:update_stage') {
         if (room.hostId !== meta.id) return;
@@ -419,54 +800,6 @@ async function startServer() {
             emote: msg.emote,
           });
         }
-        return;
-      }
-
-      if (msg.type === 'chat:send') {
-        const now = Date.now();
-        if (now - meta.lastChatAt < 350) return;
-        if (typeof msg.text !== 'string') return;
-        const cleanText = msg.text.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 120);
-        if (!cleanText) return;
-        meta.lastChatAt = now;
-
-        broadcastRoom(room, {
-          type: 'chat:message',
-          id: crypto.randomUUID(),
-          playerId: player.id,
-          senderName: player.name,
-          text: cleanText,
-          timestamp: now,
-        });
-        return;
-      }
-
-      if (msg.type === 'voice:speaking') {
-        broadcastRoom(
-          room,
-          {
-            type: 'voice:speaking_changed',
-            playerId: player.id,
-            speaking: Boolean(msg.speaking),
-          },
-          player.id
-        );
-        return;
-      }
-
-      if (msg.type === 'rtc:signal') {
-        if (typeof msg.targetId !== 'string' || !room.players.has(msg.targetId)) return;
-        if (msg.targetId === player.id) return;
-        const targetSock = socketsById.get(msg.targetId);
-        if (!targetSock) return;
-
-        sendJson(targetSock, {
-          type: 'rtc:signal',
-          fromId: player.id,
-          signalType: msg.signalType,
-          sdp: msg.sdp,
-          candidate: msg.candidate,
-        });
       }
     });
 
