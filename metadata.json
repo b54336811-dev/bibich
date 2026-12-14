@@ -1,0 +1,6 @@
+{
+  "name": "بوابة اللعبة - مغامرة العوالم",
+  "description": "صفحة عرض تفاعلية للعبة مع زر دخول مزين ومتحرك ينقلك مباشرة إلى اللعب على GDevelop Games.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

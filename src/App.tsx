@@ -1,0 +1,503 @@
+import { useState } from 'react';
+import {
+  Check,
+  Clock,
+  Copy,
+  ExternalLink,
+  Gamepad2,
+  Maximize2,
+  Play,
+  X,
+} from 'lucide-react';
+import { motion } from 'motion/react';
+import { AnimatedDownloadButton } from './components/AnimatedDownloadButton';
+import { BunnyWorldsGame } from './components/BunnyWorldsGame';
+import { DecoratedPlayButton } from './components/DecoratedPlayButton';
+import { DownloadCenterModal } from './components/DownloadCenterModal';
+
+const GAME_URL = 'https://gd.games/games/cda9b07b-38f0-469b-b772-4617bcea1108';
+const GAME_ARTWORK = '/assets/aistudio/___________________________8dfca24b.png';
+const BUNNY_2D_COVER = '/src/assets/images/bunny_worlds_2d_cover_1797252360341.jpg';
+
+interface WorldHighlight {
+  index: string;
+  title: string;
+  description: string;
+  spanClass: string;
+}
+
+const WORLD_HIGHLIGHTS: WorldHighlight[] = [
+  {
+    index: '01',
+    title: 'بوابة الأبعاد البنفسجية',
+    description:
+      'المسار المركزي المضاء بالعملات الذهبية يقود الأرنب مباشرة نحو البوابة الدوارة المعلّقة بين الغيوم.',
+    spanClass: 'md:col-span-2',
+  },
+  {
+    index: '02',
+    title: 'مدينة الغروب والحمم',
+    description:
+      'منصات مضيئة وسلاسل معلقة تمتد فوق شلالات الحمم البركانية أسفل أفق المدينة.',
+    spanClass: 'md:col-span-1',
+  },
+  {
+    index: '03',
+    title: 'جزر المحيط والمنارة',
+    description:
+      'سفينة شراعية وجسر خشبي ومنارة ساحلية تطل على شلالات المياه الصافية.',
+    spanClass: 'md:col-span-1',
+  },
+  {
+    index: '04',
+    title: 'المدار الفضائي والصاروخ',
+    description:
+      'جسور سحابية زرقاء ترتفع نحو الكواكب ذات الحلقات ومنصة إطلاق الصاروخ الفضائي.',
+    spanClass: 'md:col-span-2',
+  },
+];
+
+export default function App() {
+  const [imageError, setImageError] = useState(false);
+  const [bunnyCoverError, setBunnyCoverError] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [siteCopied, setSiteCopied] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [bunnyGameOpen, setBunnyGameOpen] = useState(false);
+  const [downloadModalOpen, setDownloadModalOpen] = useState(false);
+
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(GAME_URL);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2200);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  const handleCopySiteUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.origin);
+      setSiteCopied(true);
+      window.setTimeout(() => setSiteCopied(false), 2200);
+    } catch {
+      setSiteCopied(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0B0D14] text-[#F4F5F8]">
+      {/* Top Bar Contract: 3 zones separated by gap-8 */}
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B0D14]/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-6 py-4">
+          <a
+            href="#hero"
+            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+          >
+            مغامرة العوالم
+          </a>
+
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
+            <a
+              href="#hero"
+              className="transition-colors hover:text-white whitespace-nowrap shrink-0"
+            >
+              العرض الرئيسي
+            </a>
+            <a
+              href="#worlds"
+              className="transition-colors hover:text-white whitespace-nowrap shrink-0"
+            >
+              عوالم اللعبة
+            </a>
+            <a
+              href="#other-games"
+              className="transition-colors hover:text-white whitespace-nowrap shrink-0"
+            >
+              ألعاب أخرى
+            </a>
+            <a
+              href="#launch"
+              className="transition-colors hover:text-white whitespace-nowrap shrink-0"
+            >
+              الرابط المباشر
+            </a>
+          </nav>
+
+          <div className="flex items-center shrink-0">
+            <a
+              href={GAME_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-[#141023] transition-transform duration-150 hover:-translate-y-0.5 hover:bg-amber-300 active:translate-y-0 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+            >
+              <span>العب الآن</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <main>
+        {/* Standalone Top Colorful Animated Download Spot */}
+        <div className="border-b border-white/10 bg-[#0D101B] py-5">
+          <div className="mx-auto flex max-w-6xl justify-center px-6">
+            <AnimatedDownloadButton onClick={() => setDownloadModalOpen(true)} />
+          </div>
+        </div>
+
+        {/* Section 1: Hero Showcase + Decorated Animated Launch Button */}
+        <section id="hero" className="mx-auto max-w-6xl px-6 pt-8 pb-16 md:pt-10 md:pb-20">
+          <div className="mx-auto max-w-4xl text-center">
+            <h1
+              className="font-display text-3xl font-bold tracking-tight text-white sm:text-5xl"
+              style={{ textWrap: 'balance' }}
+            >
+              انطلق عبر البوابة إلى مغامرة العوالم
+            </h1>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-sm text-slate-400">
+              <span>منصة GDevelop Games</span>
+              <span aria-hidden="true">·</span>
+              <span>لعب مباشر في المتصفح</span>
+              <span aria-hidden="true">·</span>
+              <span>دخول بضغطة واحدة</span>
+            </div>
+          </div>
+
+          {/* Focal Artwork Frame */}
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+            className="mx-auto mt-7 max-w-4xl"
+          >
+            <div className="group relative overflow-hidden rounded-2xl border border-white/15 bg-[#131622] shadow-[0_24px_60px_rgba(0,0,0,0.55)]">
+              <a
+                href={GAME_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block aspect-video w-full overflow-hidden focus-visible:outline-2 focus-visible:outline-amber-400"
+                aria-label="اضغط على صورة اللعبة للانتقال مباشرة إلى اللعب"
+              >
+                {!imageError ? (
+                  <img
+                    src={GAME_ARTWORK}
+                    alt="غلاف اللعبة: أرنب أبيض يركض على منصات مضيئة نحو بوابة بنفسجية بين عوالم المدينة والبحر والفضاء"
+                    referrerPolicy="no-referrer"
+                    onError={() => setImageError(true)}
+                    className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.015]"
+                  />
+                ) : (
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-gradient-to-br from-[#191D2D] via-[#131622] to-[#1D1536] p-8 text-center">
+                    <Gamepad2 className="h-12 w-12 text-amber-400" />
+                    <p className="font-display text-lg font-semibold text-white">
+                      مغامرة العوالم
+                    </p>
+                  </div>
+                )}
+
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-[#0B0D14]/75 via-[#0B0D14]/20 to-transparent"
+                />
+              </a>
+
+              {!imageError && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(true)}
+                  className="absolute bottom-3 left-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#0B0D14]/80 px-3 py-1.5 text-xs font-medium text-slate-200 backdrop-blur-sm transition-colors hover:bg-[#191D2D] hover:text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span>تكبير الصورة</span>
+                </button>
+              )}
+            </div>
+
+            {/* Primary Decorated Animated Launch Deck */}
+            <div className="mt-7 flex flex-col items-center justify-center gap-4 sm:flex-row">
+              <DecoratedPlayButton
+                href={GAME_URL}
+                label="ادخل اللعبة الآن"
+                sublabel="يفتح اللعبة مباشرة على gd.games"
+                size="lg"
+              />
+
+              <button
+                type="button"
+                onClick={handleCopyLink}
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#131622] px-5 py-3 text-sm font-medium text-slate-200 transition-colors hover:border-white/25 hover:bg-[#191D2D] hover:text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-4 w-4 text-emerald-400" />
+                    <span>تم نسخ الرابط</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4 text-slate-400" />
+                    <span>نسخ رابط اللعبة</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </motion.div>
+        </section>
+
+        {/* Section 2: Worlds showcased in the artwork */}
+        <section
+          id="worlds"
+          className="border-t border-white/10 bg-[#0E111B] py-16 md:py-20"
+        >
+          <div className="mx-auto max-w-6xl px-6">
+            <div className="max-w-2xl">
+              <h2
+                className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl"
+                style={{ textWrap: 'balance' }}
+              >
+                أربعة عوالم مترابطة في طريق واحد
+              </h2>
+              <p className="mt-2.5 text-base leading-relaxed text-slate-300">
+                تجمع اللعبة بين القفز على المنصات المضيئة وجمع العملات عبر بيئات متنوعة تقودك كلها نحو البوابة الرئيسية.
+              </p>
+            </div>
+
+            <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3">
+              {WORLD_HIGHLIGHTS.map((item) => (
+                <article
+                  key={item.index}
+                  className={`rounded-2xl border border-white/10 bg-[#131622] p-6 transition-colors hover:border-white/20 ${item.spanClass}`}
+                >
+                  <div className="flex items-baseline gap-3">
+                    <span className="font-mono text-sm font-semibold text-amber-400 tabular-nums">
+                      {item.index}.
+                    </span>
+                    <h3 className="font-display text-lg font-semibold text-white">
+                      {item.title}
+                    </h3>
+                  </div>
+                  <p className="mt-2.5 text-sm leading-relaxed text-slate-300">
+                    {item.description}
+                  </p>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Section 3: Other Games (ألعاب أخرى) — 2 boxes: Right = Coming Soon, Left = Playable 2D Bunny Game */}
+        <section
+          id="other-games"
+          className="border-t border-white/10 bg-[#0B0D14] py-16 md:py-20"
+        >
+          <div className="mx-auto max-w-6xl px-6">
+            <div className="max-w-2xl">
+              <h2
+                className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl"
+                style={{ textWrap: 'balance' }}
+              >
+                ألعاب أخرى
+              </h2>
+              <p className="mt-2.5 text-base leading-relaxed text-slate-300">
+                جرّب لعبتنا الكرتونية الثنائية الأبعاد مباشرة في المتصفح، وترقّب المشاريع الجديدة القادمة قريباً.
+              </p>
+            </div>
+
+            <div className="mt-8 grid grid-cols-1 items-stretch gap-6 lg:grid-cols-2">
+              {/* Right Box (first in RTL): Dark/Gray Coming Soon Box */}
+              <article className="flex flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#12151E] p-8 text-center">
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-[#1A1E2B] text-slate-300">
+                  <Clock className="h-7 w-7" />
+                </div>
+                <h3 className="mt-5 font-display text-2xl font-bold text-white">
+                  ستنزل قريباً
+                </h3>
+                <p className="mt-2.5 max-w-sm text-sm leading-relaxed text-slate-400">
+                  لعبة جديدة قيد التطوير والتجهيز حالياً. سيتم نشرها وإضافتها هنا فور اكتمالها.
+                </p>
+                <div className="mt-6 text-xs text-slate-500">
+                  مشروع قادم · قيد التطوير
+                </div>
+              </article>
+
+              {/* Left Box (second in RTL): Playable 2D Cartoon Bunny Game */}
+              <article className="flex flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#131622] transition-colors hover:border-amber-400/50">
+                <div className="relative aspect-video w-full overflow-hidden bg-[#191D2D]">
+                  {!bunnyCoverError ? (
+                    <img
+                      src={BUNNY_2D_COVER}
+                      alt="لعبة الأرنب ومغامرة العوالم ثنائية الأبعاد: أرنب أبيض كرتوني يقفز لجمع الجزر والذهب نحو البوابة"
+                      referrerPolicy="no-referrer"
+                      onError={() => setBunnyCoverError(true)}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#1B2236] to-[#131622]">
+                      <Gamepad2 className="h-12 w-12 text-amber-400" />
+                    </div>
+                  )}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#131622] to-transparent"
+                  />
+                </div>
+
+                <div className="flex flex-1 flex-col justify-between p-6">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs text-amber-300">
+                      <span>لعبة ثنائية الأبعاد</span>
+                      <span aria-hidden="true">·</span>
+                      <span>5 عوالم</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">50 مرحلة</span>
+                    </div>
+                    <h3 className="mt-2 font-display text-xl font-bold text-white">
+                      لعبة الأرنب ومغامرة العوالم
+                    </h3>
+                    <p className="mt-2 text-sm leading-relaxed text-slate-300">
+                      تحكم بأرنب أبيض كرتوني لطيف يجري ويقفز عبر الغابة والمدينة والبحر والفضاء والحمم، ويجمع الجزر والذهب ويفتح الأزياء والإنجازات وصولاً إلى البوابة.
+                    </p>
+                  </div>
+
+                  <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-4">
+                    <span className="text-xs text-slate-400">
+                      مناسبة للحاسوب والهاتف · أصوات وموسيقى
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => setBunnyGameOpen(true)}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-amber-400 px-5 py-2.5 font-display text-sm font-bold text-[#141023] shadow-[0_4px_0_#92400E] transition-transform duration-150 hover:-translate-y-0.5 hover:bg-amber-300 active:translate-y-0 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-300"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      <span>العب اللعبة الآن</span>
+                    </button>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 4: Direct Launch Banner */}
+        <section id="launch" className="border-t border-white/10 py-16">
+          <div className="mx-auto max-w-4xl px-6 text-center">
+            <h2
+              className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl"
+              style={{ textWrap: 'balance' }}
+            >
+              جاهز للبدء؟
+            </h2>
+            <p className="mx-auto mt-2.5 max-w-xl text-sm leading-relaxed text-slate-300">
+              اضغط على الزر للدخول المباشر إلى صفحة اللعبة والبدء فورًا، أو انسخ الرابط لمشاركته.
+            </p>
+
+            <div className="mt-6 flex flex-col items-center justify-center gap-4">
+              <DecoratedPlayButton
+                href={GAME_URL}
+                label="تشغيل اللعبة الآن"
+                sublabel="gd.games/games/cda9b07b..."
+                size="md"
+              />
+
+              <div className="flex max-w-full items-center gap-2 rounded-xl border border-white/10 bg-[#131622] px-4 py-2 text-xs text-slate-300">
+                <span className="truncate font-mono" dir="ltr">
+                  {GAME_URL}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-amber-300 transition-colors hover:bg-white/5 hover:text-amber-200 whitespace-nowrap"
+                >
+                  {copied ? 'تم النسخ' : 'نسخ'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      {/* Quiet Footer */}
+      <footer className="border-t border-white/10 py-6">
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-3 px-6 text-xs text-slate-400 sm:flex-row">
+          <span>مغامرة العوالم · صفحة الدخول المباشر</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={() => void handleCopySiteUrl()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-[#131622] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-white/25 hover:text-white whitespace-nowrap"
+            >
+              {siteCopied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>تم نسخ رابط الموقع</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-slate-400" />
+                  <span>نسخ رابط الموقع</span>
+                </>
+              )}
+            </button>
+            <a
+              href={GAME_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-slate-300 transition-colors hover:text-amber-300 whitespace-nowrap"
+            >
+              فتح اللعبة على GDevelop Games
+            </a>
+          </div>
+        </div>
+      </footer>
+
+      {/* Optional Fullscreen Artwork Lightbox */}
+      {previewOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="عرض صورة اللعبة بحجم كامل"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 backdrop-blur-sm"
+          onClick={() => setPreviewOpen(false)}
+        >
+          <div
+            className="relative max-h-[90vh] max-w-5xl overflow-hidden rounded-2xl border border-white/15 bg-[#131622]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewOpen(false)}
+              aria-label="إغلاق المعاينة"
+              className="absolute top-3 left-3 z-10 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-black/70 text-white transition-colors hover:bg-black"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <img
+              src={GAME_ARTWORK}
+              alt="صورة غلاف اللعبة بالحجم الكامل"
+              referrerPolicy="no-referrer"
+              className="max-h-[85vh] w-auto object-contain"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Playable 2D Cartoon Bunny Game Modal */}
+      {bunnyGameOpen && (
+        <BunnyWorldsGame
+          coverImage={BUNNY_2D_COVER}
+          onClose={() => setBunnyGameOpen(false)}
+        />
+      )}
+
+      {/* OS Download Center Modal (Windows / Linux / Android) */}
+      {downloadModalOpen && (
+        <DownloadCenterModal
+          gameUrl={GAME_URL}
+          onClose={() => setDownloadModalOpen(false)}
+        />
+      )}
+    </div>
+  );
+}

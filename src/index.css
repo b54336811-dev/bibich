@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Readex Pro", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-sans: "IBM Plex Sans Arabic", system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+@keyframes portal-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes portal-shimmer {
+  0% {
+    transform: translateX(120%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.75;
+  }
+  55% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateX(-220%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes coin-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.animate-portal-spin {
+  animation: portal-spin 5.5s linear infinite;
+}
+
+.animate-portal-shimmer {
+  animation: portal-shimmer 3.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-coin-float {
+  animation: coin-float 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-portal-spin,
+  .animate-portal-shimmer,
+  .animate-coin-float {
+    animation: none !important;
+  }
+}
