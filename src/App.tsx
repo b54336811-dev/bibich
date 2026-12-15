@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Check,
   Copy,
   ExternalLink,
   Gamepad2,
+  LogIn,
   Maximize2,
+  MessageCircle,
   Play,
   Skull,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -17,6 +20,13 @@ import { BunnyWorldsGame } from './components/BunnyWorldsGame';
 import { DecoratedPlayButton } from './components/DecoratedPlayButton';
 import { DownloadCenterModal } from './components/DownloadCenterModal';
 import { NightmareModeGame } from './components/NightmareModeGame';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { SocialAuthModal } from './components/SocialAuthModal';
+import { TopFriendSearch } from './components/TopFriendSearch';
+import { WhatsAppChatModal } from './components/WhatsAppChatModal';
+import { SocialProvider, useSocial } from './social/SocialContext';
+import { getSharedOrigin } from './utils/appUrl';
 
 const GAME_URL = 'https://gd.games/games/cda9b07b-38f0-469b-b772-4617bcea1108';
 const GAME_ARTWORK = '/assets/aistudio/___________________________8dfca24b.png';
@@ -69,6 +79,25 @@ interface LiveHealthStats {
 }
 
 export default function App() {
+  return (
+    <SocialProvider>
+      <AppContent />
+    </SocialProvider>
+  );
+}
+
+function AppContent() {
+  const {
+    user,
+    incomingRequests,
+    totalUnread,
+    socialToast,
+    dismissToast,
+    openAuthModal,
+    openChatModal,
+    setActiveInviteContext,
+  } = useSocial();
+
   const [imageError, setImageError] = useState(false);
   const [bunnyCoverError, setBunnyCoverError] = useState(false);
   const [horrorCoverError, setHorrorCoverError] = useState(false);
@@ -150,7 +179,7 @@ export default function App() {
 
   const handleCopySiteUrl = async () => {
     try {
-      await navigator.clipboard.writeText(window.location.origin);
+      await navigator.clipboard.writeText(getSharedOrigin() || window.location.origin);
       setSiteCopied(true);
       window.setTimeout(() => setSiteCopied(false), 2200);
     } catch {
@@ -158,21 +187,55 @@ export default function App() {
     }
   };
 
+  const handleAcceptGameInvite = useCallback((game: 'bunny' | 'horror', roomCode: string) => {
+    if (game === 'bunny') {
+      setNightmareOpen(false);
+      setInitialHorrorRoom(null);
+      setInitialBunnyRoom(roomCode);
+      setBunnyGameOpen(true);
+    } else {
+      setBunnyGameOpen(false);
+      setInitialBunnyRoom(null);
+      setInitialHorrorRoom(roomCode);
+      setNightmareOpen(true);
+    }
+  }, []);
+
+  const handleBunnyActiveRoomChange = useCallback(
+    (code: string | null) => {
+      setActiveInviteContext(code ? { game: 'bunny', roomCode: code } : null);
+    },
+    [setActiveInviteContext]
+  );
+
+  const handleHorrorActiveRoomChange = useCallback(
+    (code: string | null) => {
+      setActiveInviteContext(code ? { game: 'horror', roomCode: code } : null);
+    },
+    [setActiveInviteContext]
+  );
+
+  const badgeCount = totalUnread + incomingRequests.length;
+
   return (
     <div className="min-h-screen bg-[#0B0D14] text-[#F4F5F8]">
       {introVisible && <BibichIntro3D onFinish={handleCloseIntro} />}
 
-      {/* Top Bar Contract: 3 zones separated by gap-8 */}
+      {/* Top Bar Contract: Brand + Top Friend Search + Nav + Social & PWA Actions */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B0D14]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-6 py-4">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:flex-nowrap lg:gap-5">
           <a
             href="#hero"
             className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
           >
-            مغامرة العوالم
+            BIBICH · مغامرة العوالم
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
+          <div className="order-3 w-full lg:order-2 lg:w-auto lg:flex-1 lg:max-w-xs">
+            <TopFriendSearch />
+          </div>
+
+          <nav className="hidden xl:flex lg:order-3 items-center gap-5 text-sm font-medium text-slate-300">
             <a
               href="#hero"
               className="transition-colors hover:text-white whitespace-nowrap shrink-0"
@@ -191,20 +254,51 @@ export default function App() {
             >
               ألعاب أخرى
             </a>
-            <a
-              href="#launch"
-              className="transition-colors hover:text-white whitespace-nowrap shrink-0"
-            >
-              الرابط المباشر
-            </a>
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="order-2 flex items-center gap-2 shrink-0 lg:order-4">
+            <PWAInstallButton onOpenInstallModal={() => setDownloadModalOpen(true)} />
+
+            <button
+              type="button"
+              onClick={() => (user ? openChatModal() : openAuthModal())}
+              aria-label="الرسائل والأصدقاء"
+              className="relative inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-[#122026] px-3 py-1.5 text-xs font-bold text-emerald-200 transition-colors hover:bg-[#172B33] whitespace-nowrap shrink-0"
+            >
+              <MessageCircle className="h-4 w-4 text-emerald-400" />
+              <span className="hidden sm:inline">الرسائل</span>
+              {badgeCount > 0 && (
+                <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-500 px-1 py-0.5 text-[10px] font-black text-white">
+                  {badgeCount}
+                </span>
+              )}
+            </button>
+
+            {user ? (
+              <button
+                type="button"
+                onClick={() => openChatModal()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#161B2E] px-3 py-1.5 text-xs font-bold text-white hover:border-emerald-400/40 whitespace-nowrap shrink-0"
+              >
+                <UserCheck className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="max-w-[90px] truncate">{user.displayName}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={openAuthModal}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#161B2E] px-3 py-1.5 text-xs font-bold text-slate-100 hover:border-amber-400/50 hover:text-amber-200 whitespace-nowrap shrink-0"
+              >
+                <LogIn className="h-3.5 w-3.5 text-amber-300" />
+                <span>دخول</span>
+              </button>
+            )}
+
             <a
               href={GAME_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-[#141023] transition-transform duration-150 hover:-translate-y-0.5 hover:bg-amber-300 active:translate-y-0 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+              className="hidden sm:inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-[#141023] transition-transform duration-150 hover:-translate-y-0.5 hover:bg-amber-300 active:translate-y-0 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
             >
               <span>العب الآن</span>
               <ExternalLink className="h-3.5 w-3.5" />
@@ -622,11 +716,15 @@ export default function App() {
       {/* Playable 2D Cartoon Bunny Game Modal */}
       {bunnyGameOpen && (
         <BunnyWorldsGame
+          key={initialBunnyRoom ?? 'bunny-default'}
           coverImage={BUNNY_2D_COVER}
           initialRoomCode={initialBunnyRoom}
+          defaultPlayerName={user?.displayName}
+          onActiveRoomChange={handleBunnyActiveRoomChange}
           onClose={() => {
             setBunnyGameOpen(false);
             setInitialBunnyRoom(null);
+            setActiveInviteContext(null);
             if (window.location.search) {
               window.history.replaceState(null, '', window.location.pathname);
             }
@@ -637,11 +735,15 @@ export default function App() {
       {/* Playable 3D Horror Mode – NIGHTMARE MODE Modal */}
       {nightmareOpen && (
         <NightmareModeGame
+          key={initialHorrorRoom ?? 'horror-default'}
           coverImage={NIGHTMARE_COVER}
           initialRoomCode={initialHorrorRoom}
+          defaultPlayerName={user?.displayName}
+          onActiveRoomChange={handleHorrorActiveRoomChange}
           onClose={() => {
             setNightmareOpen(false);
             setInitialHorrorRoom(null);
+            setActiveInviteContext(null);
             if (window.location.search) {
               window.history.replaceState(null, '', window.location.pathname);
             }
@@ -649,12 +751,33 @@ export default function App() {
         />
       )}
 
-      {/* OS Download Center Modal (Windows / Linux / Android) */}
+      {/* OS / PWA Standalone App Install Modal */}
       {downloadModalOpen && (
         <DownloadCenterModal
           gameUrl={GAME_URL}
           onClose={() => setDownloadModalOpen(false)}
         />
+      )}
+
+      {/* Social Account Auth & WhatsApp-Style Chat Modals */}
+      <SocialAuthModal />
+      <WhatsAppChatModal onAcceptGameInvite={handleAcceptGameInvite} />
+      <OfflineIndicator />
+
+      {/* Live Notification Toast */}
+      {socialToast && (
+        <div className="fixed bottom-4 right-4 z-[60] flex max-w-sm items-center gap-3 rounded-2xl border border-emerald-400/40 bg-[#0D1A1C]/95 px-4 py-3 text-xs font-semibold text-emerald-100 shadow-2xl backdrop-blur-md">
+          <MessageCircle className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span className="flex-1 leading-relaxed">{socialToast}</span>
+          <button
+            type="button"
+            onClick={dismissToast}
+            aria-label="إغلاق التنبيه"
+            className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
     </div>
   );

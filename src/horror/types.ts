@@ -180,12 +180,14 @@ export interface HorrorPickupSpec {
   x: number;
   y: number;
   z: number;
+  containerKind: 'drawer' | 'cabinet';
+  containerRotY: number;
 }
 
 export interface HorrorDoorSpec {
   id: string;
   labelAr: string;
-  requiredFlag: 'ward_key' | 'generator_key' | 'lab_access' | 'exit_switch';
+  requiredFlag: 'none' | 'ward_key' | 'generator_key' | 'lab_access' | 'exit_switch';
   x: number;
   y: number;
   z: number;
@@ -240,6 +242,7 @@ export interface HorrorRoomSnapshot {
   players: HorrorOnlinePlayer[];
   collectedIds: string[];
   unlockedDoors: string[];
+  openedContainers?: string[];
   generatorOn: boolean;
   labOpened: boolean;
   exitActivated: boolean;
@@ -276,6 +279,7 @@ export type HorrorServerEvent =
       playerName: string;
     }
   | { type: 'horror:door_unlocked'; doorId: string; playerName?: string }
+  | { type: 'horror:container_opened'; containerId: string; playerName?: string }
   | { type: 'horror:generator_started'; playerName: string }
   | { type: 'horror:lab_opened'; playerName: string }
   | { type: 'horror:exit_started'; timerEnd: number; playerName?: string }
@@ -333,6 +337,7 @@ export type HorrorClientMessage =
     }
   | { type: 'horror:pickup'; itemId: string }
   | { type: 'horror:unlock_door'; doorId: string }
+  | { type: 'horror:open_container'; containerId: string }
   | { type: 'horror:generator_on' }
   | { type: 'horror:lab_open' }
   | { type: 'horror:activate_exit'; durationSec: number }

@@ -109,12 +109,12 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['apple-touch-icon.png', 'icon.svg'],
+        includeAssets: ['apple-touch-icon.png', 'icon.svg', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
           id: '/',
-          name: 'بوابة اللعبة — مغامرة العوالم',
-          short_name: 'مغامرة العوالم',
-          description: 'صفحة عرض تفاعلية للعبة مع زر دخول مزين ومتحرك ينقلك مباشرة إلى اللعب.',
+          name: 'BIBICH — الأرنب وطور الرعب أونلاين',
+          short_name: 'BIBICH',
+          description: 'العب الأرنب 2D وطور الرعب 3D أونلاين مع الأصدقاء، مع حسابات ودردشة مثل واتساب.',
           theme_color: '#0B0D14',
           background_color: '#0B0D14',
           display: 'standalone',
@@ -145,9 +145,10 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
           globIgnores: ['**/bunny-worlds-standalone.html'],
+          navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api/, /^\/ws/, /bunny-worlds-standalone\.html/],
           runtimeCaching: [
             {
@@ -181,7 +182,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
           type: 'module',
         },
       }),

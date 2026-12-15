@@ -39,6 +39,7 @@ import {
   type MonsterAIState,
   type PublicHorrorRoom,
 } from '../horror/types';
+import { buildRoomInviteUrl, getSharedOrigin, isDevPreviewOrigin } from '../utils/appUrl';
 import { NightmareTrailer3D } from './NightmareTrailer3D';
 import { NightmareViewport3D } from './NightmareViewport3D';
 
@@ -46,12 +47,16 @@ interface NightmareModeGameProps {
   onClose: () => void;
   coverImage: string;
   initialRoomCode?: string | null;
+  defaultPlayerName?: string;
+  onActiveRoomChange?: (roomCode: string | null) => void;
 }
 
 export function NightmareModeGame({
   onClose,
   coverImage,
   initialRoomCode = null,
+  defaultPlayerName,
+  onActiveRoomChange,
 }: NightmareModeGameProps) {
   const [phase, setPhase] = useState<HorrorPhase>(() => (initialRoomCode ? 'LOBBY' : 'TRAILER'));
   const [difficulty, setDifficulty] = useState<HorrorDifficulty>('normal');
@@ -59,8 +64,9 @@ export function NightmareModeGame({
 
   // Online Multiplayer & Voice Chat state
   const [isOnline, setIsOnline] = useState(false);
+  const nameEditedRef = useRef(false);
   const [playerName, setPlayerName] = useState(
-    () => `ناجي #${100 + Math.floor(Math.random() * 899)}`
+    () => defaultPlayerName?.trim() || `ناجي #${100 + Math.floor(Math.random() * 899)}`
   );
   const [joinCodeInput, setJoinCodeInput] = useState(initialRoomCode ?? '');
   const [wsConnected, setWsConnected] = useState(false);
@@ -84,6 +90,24 @@ export function NightmareModeGame({
   phaseRef.current = phase;
   const playerNameRef = useRef(playerName);
   playerNameRef.current = playerName;
+  const onActiveRoomChangeRef = useRef(onActiveRoomChange);
+  onActiveRoomChangeRef.current = onActiveRoomChange;
+
+  useEffect(() => {
+    if (defaultPlayerName?.trim() && !nameEditedRef.current) {
+      setPlayerName(defaultPlayerName.trim().slice(0, 16));
+    }
+  }, [defaultPlayerName]);
+
+  useEffect(() => {
+    onActiveRoomChangeRef.current?.(roomState ? roomState.roomCode : null);
+  }, [roomState?.roomCode]);
+
+  useEffect(() => {
+    return () => {
+      onActiveRoomChangeRef.current?.(null);
+    };
+  }, []);
 
   const remotePlayersRef = useRef<
     Map<string, HorrorOnlinePlayer & { renderX: number; renderY: number; renderZ: number }>
@@ -106,6 +130,7 @@ export function NightmareModeGame({
 
   const sharedCollectedRef = useRef<Set<string>>(new Set());
   const sharedUnlockedDoorsRef = useRef<Set<string>>(new Set());
+  const sharedOpenedContainersRef = useRef<Set<string>>(new Set());
   const sharedProgressRef = useRef<{
     generatorOn: boolean;
     labOpened: boolean;
@@ -162,6 +187,7 @@ export function NightmareModeGame({
   const resetLocalProgress = () => {
     sharedCollectedRef.current = new Set();
     sharedUnlockedDoorsRef.current = new Set();
+    sharedOpenedContainersRef.current = new Set();
     sharedProgressRef.current = {
       generatorOn: false,
       labOpened: false,
@@ -199,6 +225,7 @@ export function NightmareModeGame({
           setDifficulty(ev.difficulty);
           sharedCollectedRef.current = new Set(ev.collectedIds);
           sharedUnlockedDoorsRef.current = new Set(ev.unlockedDoors);
+          sharedOpenedContainersRef.current = new Set(ev.openedContainers ?? []);
           sharedProgressRef.current = {
             generatorOn: ev.generatorOn,
             labOpened: ev.labOpened,
@@ -320,6 +347,11 @@ export function NightmareModeGame({
           if (ev.playerName) {
             pushRemoteAlert(`قام ${ev.playerName} بفتح باب جديد!`);
           }
+          return;
+        }
+
+        if (ev.type === 'horror:container_opened') {
+          sharedOpenedContainersRef.current.add(ev.containerId);
           return;
         }
 
@@ -558,7 +590,7 @@ export function NightmareModeGame({
   const handleCopyInviteLink = async () => {
     if (!roomState) return;
     try {
-      const inviteUrl = `${window.location.origin}/?game=horror&room=${roomState.roomCode}`;
+      const inviteUrl = buildRoomInviteUrl('horror', roomState.roomCode);
       await navigator.clipboard.writeText(inviteUrl);
       setInviteCopied(true);
       window.setTimeout(() => setInviteCopied(false), 2400);
@@ -756,6 +788,22 @@ export function NightmareModeGame({
                       </div>
                     )}
 
+                    {isDevPreviewOrigin() && (
+                      <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100 space-y-2">
+                        <p className="leading-relaxed">
+                          أنت على رابط المعاينة الخاص؛ لكي يدخل صديقك نفس السيرفر أونلاين، افتح الرابط العام المشترك.
+                        </p>
+                        <a
+                          href={getSharedOrigin()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-block rounded-lg bg-amber-400 px-3 py-1 font-bold text-black hover:bg-amber-300"
+                        >
+                          فتح الرابط المشترك للأصدقاء
+                        </a>
+                      </div>
+                    )}
+
                     <div>
                       <label className="block text-xs font-semibold text-slate-300">
                         اسمك داخل المستشفى
@@ -764,7 +812,10 @@ export function NightmareModeGame({
                         type="text"
                         maxLength={16}
                         value={playerName}
-                        onChange={(e) => setPlayerName(e.target.value)}
+                        onChange={(e) => {
+                          nameEditedRef.current = true;
+                          setPlayerName(e.target.value);
+                        }}
                         className="mt-1.5 w-full rounded-xl border border-white/15 bg-[#141925] px-3.5 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
                       />
                     </div>
@@ -1081,6 +1132,7 @@ export function NightmareModeGame({
           remoteMonsterRef={remoteMonsterRef}
           sharedCollectedRef={sharedCollectedRef}
           sharedUnlockedDoorsRef={sharedUnlockedDoorsRef}
+          sharedOpenedContainersRef={sharedOpenedContainersRef}
           sharedProgressRef={sharedProgressRef}
           remoteAlertRef={remoteAlertRef}
           speakingSet={speakingSet}

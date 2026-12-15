@@ -14,7 +14,7 @@ export function AnimatedDownloadButton({ onClick }: AnimatedDownloadButtonProps)
       whileTap={{ y: 1, scale: 0.985 }}
       transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
       className="group relative inline-flex items-center justify-center rounded-2xl p-[2px] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cyan-400"
-      aria-label="تحميل اللعبة لنظام ويندوز أو لينكس أو أندرويد"
+      aria-label="تثبيت تطبيق الألعاب المستقل لأي جهاز"
     >
       {/* Colorful glowing aura */}
       <span
@@ -46,10 +46,10 @@ export function AnimatedDownloadButton({ onClick }: AnimatedDownloadButtonProps)
         {/* Text */}
         <span className="relative flex flex-col items-start text-right">
           <span className="font-display text-base font-bold text-white whitespace-nowrap sm:text-lg">
-            تحميل اللعبة لأي جهاز
+            تثبيت التطبيق المستقل (BIBICH)
           </span>
           <span className="text-xs font-medium text-cyan-200/90 whitespace-nowrap">
-            ويندوز · لينكس · أندرويد
+            أندرويد · آيفون · ويندوز · لينكس
           </span>
         </span>
 

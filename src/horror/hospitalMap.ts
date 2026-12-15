@@ -18,17 +18,21 @@ export const HOSPITAL_WALLS: HorrorWallBox[] = [
   { minX: -2.4, maxX: 2.4, minZ: 17.2, maxZ: 18, minY: 0, maxY: 3.6 },
 
   // --- GROUND FLOOR PARTITIONS (minY: 0, maxY: 4.1) ---
-  // Central Staircase enclosure walls (prevent ground-floor side clipping / teleporting onto ramp)
-  { minX: -4.1, maxX: -3.6, minZ: -11.4, maxZ: 1.6, minY: 0, maxY: 4.1 },
-  { minX: 3.6, maxX: 4.1, minZ: -11.4, maxZ: 1.6, minY: 0, maxY: 4.1 },
+  // Central Staircase enclosure walls with West & East side access doors (z: -11.4..-7.4)
+  { minX: -4.1, maxX: -3.6, minZ: -7.4, maxZ: 1.6, minY: 0, maxY: 4.1 },
+  { minX: 3.6, maxX: 4.1, minZ: -7.4, maxZ: 1.6, minY: 0, maxY: 4.1 },
+  // North entrance jambs flanking the central staircase double door (x: -2..2 at z=-11.6)
+  { minX: -4.1, maxX: -2.0, minZ: -11.9, maxZ: -11.4, minY: 0, maxY: 4.1 },
+  { minX: 2.0, maxX: 4.1, minZ: -11.9, maxZ: -11.4, minY: 0, maxY: 4.1 },
   // Under-landing support wall at top of stairs (ground floor only; upper floor walks cleanly above y=3.5)
   { minX: -3.6, maxX: 3.6, minZ: 1.2, maxZ: 1.7, minY: 0, maxY: 3.4 },
 
-  // West Wing divider (gap z: 4..8)
+  // West Wing divider (gap z: 4..8 fitted with interactive West Wing Door)
   { minX: -10.4, maxX: -9.8, minZ: -12, maxZ: 4, minY: 0, maxY: 4.1 },
   { minX: -10.4, maxX: -9.8, minZ: 8, maxZ: 17.2, minY: 0, maxY: 4.1 },
-  // West Ward internal dividers
+  // West Ward internal dividers (gap x: -16..-12 fitted with West Clinic Door)
   { minX: -25.2, maxX: -16, minZ: 0, maxZ: 0.6, minY: 0, maxY: 4.1 },
+  { minX: -12, maxX: -10.4, minZ: 0, maxZ: 0.6, minY: 0, maxY: 4.1 },
   { minX: -18.5, maxX: -17.9, minZ: -12, maxZ: -4, minY: 0, maxY: 4.1 },
 
   // East Wing divider (gap z: 4..8 is locked by Ward Door)
@@ -39,18 +43,21 @@ export const HOSPITAL_WALLS: HorrorWallBox[] = [
   { minX: 20, maxX: 25.2, minZ: 0, maxZ: 0.6, minY: 0, maxY: 4.1 },
 
   // North Corridor wall separating Staircase & Secret Lab / Exit Hall
-  { minX: -25.2, maxX: -16, minZ: -12.6, maxZ: -12, minY: 0, maxY: 4.1 }, // Secret Lab south wall (gap -16..-12 is Lab Door)
+  { minX: -25.2, maxX: -16, minZ: -12.6, maxZ: -12, minY: 0, maxY: 4.1 }, // Secret Lab door x: -16..-12
   { minX: -12, maxX: -4.2, minZ: -12.6, maxZ: -12, minY: 0, maxY: 4.1 },
-  { minX: 4.2, maxX: 16, minZ: -12.6, maxZ: -12, minY: 0, maxY: 4.1 }, // Exit Hall south wall (gap 16..20)
+  { minX: 4.2, maxX: 16, minZ: -12.6, maxZ: -12, minY: 0, maxY: 4.1 }, // Exit Hall door x: 16..20
   { minX: 20, maxX: 25.2, minZ: -12.6, maxZ: -12, minY: 0, maxY: 4.1 },
   // Secret Lab / Exit Hall divider
   { minX: 4.2, maxX: 4.8, minZ: -24.2, maxZ: -12.6, minY: 0, maxY: 4.1 },
 
   // --- UPPER FLOOR PARTITIONS (minY: 4.2, maxY: 8.6) ---
-  { minX: -11, maxX: -10.4, minZ: -24.2, maxZ: -8, minY: 4.1, maxY: 8.6 }, // Dr. Morris West Office (gap -8..-4)
+  { minX: -11, maxX: -10.4, minZ: -24.2, maxZ: -8, minY: 4.1, maxY: 8.6 }, // Dr. Morris West Office door (-8..-4)
   { minX: -11, maxX: -10.4, minZ: -4, maxZ: 17.2, minY: 4.1, maxY: 8.6 },
-  { minX: 10.4, maxX: 11, minZ: -24.2, maxZ: -8, minY: 4.1, maxY: 8.6 }, // Upper ICU East (gap -8..-4)
+  { minX: 10.4, maxX: 11, minZ: -24.2, maxZ: -8, minY: 4.1, maxY: 8.6 }, // Upper ICU East door (-8..-4)
   { minX: 10.4, maxX: 11, minZ: -4, maxZ: 17.2, minY: 4.1, maxY: 8.6 },
+  // Upper staircase landing doors jambs (gap x: -2..2 at z = 1.8)
+  { minX: -4.4, maxX: -2.0, minZ: 1.5, maxZ: 2.0, minY: 4.2, maxY: 8.6 },
+  { minX: 2.0, maxX: 4.4, minZ: 1.5, maxZ: 2.0, minY: 4.2, maxY: 8.6 },
   // Safety balcony rails around central stairwell
   { minX: -4.4, maxX: -3.9, minZ: -12, maxZ: 2, minY: 4.2, maxY: 5.5 },
   { minX: 3.9, maxX: 4.4, minZ: -12, maxZ: 2, minY: 4.2, maxY: 5.5 },
@@ -58,6 +65,96 @@ export const HOSPITAL_WALLS: HorrorWallBox[] = [
 ];
 
 export const HOSPITAL_DOORS: HorrorDoorSpec[] = [
+  // Openable / Interactive Wing, Clinic & Stairwell Doors (unlockable directly with E)
+  {
+    id: 'door_west_wing',
+    labelAr: 'باب الجناح الغربي',
+    requiredFlag: 'none',
+    x: -10.1,
+    y: 0,
+    z: 6,
+    width: 4,
+    height: 3.6,
+    rotY: Math.PI / 2,
+  },
+  {
+    id: 'door_west_clinic',
+    labelAr: 'باب عيادة الجناح الغربي',
+    requiredFlag: 'none',
+    x: -14.0,
+    y: 0,
+    z: 0.3,
+    width: 4,
+    height: 3.6,
+    rotY: 0,
+  },
+  {
+    id: 'door_stair_west',
+    labelAr: 'باب الدرج الغربي',
+    requiredFlag: 'none',
+    x: -3.85,
+    y: 0,
+    z: -9.4,
+    width: 4,
+    height: 3.6,
+    rotY: Math.PI / 2,
+  },
+  {
+    id: 'door_stair_east',
+    labelAr: 'باب الدرج الشرقي',
+    requiredFlag: 'none',
+    x: 3.85,
+    y: 0,
+    z: -9.4,
+    width: 4,
+    height: 3.6,
+    rotY: Math.PI / 2,
+  },
+  {
+    id: 'door_stair_north',
+    labelAr: 'مدخل الدرج الرئيسي',
+    requiredFlag: 'none',
+    x: 0,
+    y: 0,
+    z: -11.65,
+    width: 4,
+    height: 3.6,
+    rotY: 0,
+  },
+  {
+    id: 'door_upper_stairs',
+    labelAr: 'باب الطابق العلوي',
+    requiredFlag: 'none',
+    x: 0,
+    y: UPPER_FLOOR_Y,
+    z: 1.75,
+    width: 4,
+    height: 3.6,
+    rotY: 0,
+  },
+  {
+    id: 'door_upper_west_office',
+    labelAr: 'باب مكتب د. موريس (الطابق العلوي)',
+    requiredFlag: 'none',
+    x: -10.7,
+    y: UPPER_FLOOR_Y,
+    z: -6,
+    width: 4,
+    height: 3.6,
+    rotY: Math.PI / 2,
+  },
+  {
+    id: 'door_upper_east_icu',
+    labelAr: 'باب العناية المركزة (الطابق العلوي)',
+    requiredFlag: 'none',
+    x: 10.7,
+    y: UPPER_FLOOR_Y,
+    z: -6,
+    width: 4,
+    height: 3.6,
+    rotY: Math.PI / 2,
+  },
+  // Progression Locked Security Doors
   {
     id: 'door_east_ward',
     labelAr: 'باب الجناح الشرقي (يحتاج مفتاح الجناح)',
@@ -103,6 +200,10 @@ export const HOSPITAL_DOORS: HorrorDoorSpec[] = [
     rotY: 0,
   },
 ];
+
+export const FREE_OPEN_DOOR_IDS = HOSPITAL_DOORS.filter((d) => d.requiredFlag === 'none').map(
+  (d) => d.id
+);
 
 export const HIDE_SPOTS: HideSpotSpec[] = [
   {
@@ -173,106 +274,131 @@ export const HIDE_SPOTS: HideSpotSpec[] = [
   },
 ];
 
+// Every key, keycard, battery, and secret file rests visibly inside an interactive Drawer or Cabinet!
 export const HORROR_PICKUPS: HorrorPickupSpec[] = [
   {
     id: 'ward_key',
     kind: 'ward_key',
     labelAr: 'مفتاح الجناح الشرقي',
-    x: -21.5,
-    y: 0.9,
-    z: -8.5,
+    x: -22.2,
+    y: 0,
+    z: -10.4,
+    containerKind: 'drawer',
+    containerRotY: 0,
   },
   {
     id: 'generator_key',
     kind: 'generator_key',
     labelAr: 'مفتاح غرفة المولد الكهربائي',
-    x: 18.5,
-    y: 0.9,
-    z: 12.0,
+    x: 22.8,
+    y: 0,
+    z: 13.5,
+    containerKind: 'cabinet',
+    containerRotY: -Math.PI / 2,
   },
   {
     id: 'lab_keycard',
     kind: 'lab_keycard',
     labelAr: 'بطاقة المختبر السري',
-    x: -19.5,
-    y: UPPER_FLOOR_Y + 0.9,
-    z: -18.5,
+    x: -21.0,
+    y: UPPER_FLOOR_Y,
+    z: -19.5,
+    containerKind: 'drawer',
+    containerRotY: 0,
   },
   {
     id: 'file_1',
     kind: 'secret_file',
     fileIndex: 0,
     labelAr: 'ملف سري #01',
-    x: -19.0,
-    y: 0.9,
-    z: 7.2,
+    x: -23.5,
+    y: 0,
+    z: 5.5,
+    containerKind: 'cabinet',
+    containerRotY: Math.PI / 2,
   },
   {
     id: 'file_2',
     kind: 'secret_file',
     fileIndex: 1,
     labelAr: 'ملف سري #02',
-    x: 14.2,
-    y: 0.9,
-    z: -6.5,
+    x: 14.5,
+    y: 0,
+    z: -8.0,
+    containerKind: 'drawer',
+    containerRotY: 0,
   },
   {
     id: 'file_3',
     kind: 'secret_file',
     fileIndex: 2,
     labelAr: 'ملف سري #03',
-    x: 19.2,
-    y: UPPER_FLOOR_Y + 0.9,
-    z: -19.0,
+    x: 22.5,
+    y: UPPER_FLOOR_Y,
+    z: -19.5,
+    containerKind: 'cabinet',
+    containerRotY: 0,
   },
   {
     id: 'file_4',
     kind: 'secret_file',
     fileIndex: 3,
     labelAr: 'ملف سري #04 (الحقيقة)',
-    x: -18.5,
-    y: 0.9,
-    z: -20.5,
+    x: -21.0,
+    y: 0,
+    z: -21.5,
+    containerKind: 'drawer',
+    containerRotY: 0,
   },
   {
     id: 'bat_1',
     kind: 'battery',
     labelAr: 'بطارية مصباح',
-    x: 5.5,
-    y: 0.9,
-    z: 9.0,
+    x: 7.4,
+    y: 0,
+    z: 11.5,
+    containerKind: 'drawer',
+    containerRotY: -Math.PI / 2,
   },
   {
     id: 'bat_2',
     kind: 'battery',
     labelAr: 'بطارية مصباح',
-    x: -15.5,
-    y: 0.9,
-    z: 12.0,
+    x: -14.5,
+    y: 0,
+    z: 14.8,
+    containerKind: 'cabinet',
+    containerRotY: Math.PI,
   },
   {
     id: 'bat_3',
     kind: 'battery',
     labelAr: 'بطارية مصباح',
-    x: 14.5,
-    y: 0.9,
-    z: 8.5,
+    x: 15.0,
+    y: 0,
+    z: 9.0,
+    containerKind: 'drawer',
+    containerRotY: 0,
   },
   {
     id: 'bat_4',
     kind: 'battery',
     labelAr: 'بطارية مصباح',
     x: 0,
-    y: UPPER_FLOOR_Y + 0.9,
-    z: 11.5,
+    y: UPPER_FLOOR_Y,
+    z: 14.8,
+    containerKind: 'cabinet',
+    containerRotY: Math.PI,
   },
   {
     id: 'bat_5',
     kind: 'battery',
     labelAr: 'بطارية مصباح',
     x: -18.0,
-    y: UPPER_FLOOR_Y + 0.9,
-    z: 6.5,
+    y: UPPER_FLOOR_Y,
+    z: 7.0,
+    containerKind: 'drawer',
+    containerRotY: 0,
   },
 ];
 
@@ -301,8 +427,7 @@ export function floorHeightAt(x: number, z: number, currentY: number): number {
   if (x >= -3.6 && x <= 3.6 && z >= -11.5 && z <= 1.5) {
     const t = (z - -11.5) / (1.5 - -11.5);
     const rampY = Math.max(0, Math.min(UPPER_FLOOR_Y, t * UPPER_FLOOR_Y));
-    // Only snap to ramp when smoothly stepping onto it from current height
-    if (Math.abs(currentY - rampY) < 1.35 || (currentY > 0.2 && currentY < UPPER_FLOOR_Y - 0.1)) {
+    if (Math.abs(currentY - rampY) < 1.45 || (currentY > 0.2 && currentY < UPPER_FLOOR_Y - 0.1)) {
       return rampY;
     }
   }
@@ -314,7 +439,7 @@ export function isPointBlocked(
   y: number,
   z: number,
   radius: number,
-  unlockedDoors: Set<string>
+  openDoors: Set<string>
 ): boolean {
   const feetY = y + 0.35;
   const headY = y + 1.65;
@@ -332,7 +457,7 @@ export function isPointBlocked(
   }
 
   for (const d of HOSPITAL_DOORS) {
-    if (unlockedDoors.has(d.id)) continue;
+    if (openDoors.has(d.id)) continue;
     if (headY <= d.y || feetY >= d.y + d.height) continue;
     const halfX = d.rotY === 0 ? d.width / 2 : 0.45;
     const halfZ = d.rotY === 0 ? 0.45 : d.width / 2;
@@ -360,7 +485,7 @@ export function resolveCollisionMove(
   dx: number,
   dz: number,
   radius: number,
-  unlockedDoors: Set<string>
+  openDoors: Set<string>
 ): { x: number; y: number; z: number } {
   const dist = Math.hypot(dx, dz);
   const steps = Math.max(1, Math.ceil(dist / 0.16));
@@ -373,12 +498,12 @@ export function resolveCollisionMove(
 
   for (let i = 0; i < steps; i++) {
     let nextX = curX + stepX;
-    if (isPointBlocked(nextX, curY, curZ, radius, unlockedDoors)) {
+    if (isPointBlocked(nextX, curY, curZ, radius, openDoors)) {
       nextX = curX;
     }
 
     let nextZ = curZ + stepZ;
-    if (isPointBlocked(nextX, curY, nextZ, radius, unlockedDoors)) {
+    if (isPointBlocked(nextX, curY, nextZ, radius, openDoors)) {
       nextZ = curZ;
     }
 
@@ -397,7 +522,7 @@ export function hasClearLineOfSight(
   bx: number,
   by: number,
   bz: number,
-  unlockedDoors: Set<string>,
+  openDoors: Set<string>,
   probeRadius = 0.22
 ): boolean {
   if (Math.abs(ay - by) > 2.2) return false;
@@ -408,7 +533,7 @@ export function hasClearLineOfSight(
     const sx = ax + (bx - ax) * t;
     const sz = az + (bz - az) * t;
     const sy = ay + (by - ay) * t;
-    if (isPointBlocked(sx, sy, sz, probeRadius, unlockedDoors)) {
+    if (isPointBlocked(sx, sy, sz, probeRadius, openDoors)) {
       return false;
     }
   }
@@ -441,7 +566,7 @@ function isNavCellWalkable(
   floor: number,
   gx: number,
   gz: number,
-  unlockedDoors: Set<string>
+  openDoors: Set<string>
 ): boolean {
   const wx = NAV_MIN_X + gx;
   const wz = NAV_MIN_Z + gz;
@@ -458,7 +583,7 @@ function isNavCellWalkable(
     sampleY = Math.max(0, Math.min(UPPER_FLOOR_Y, t * UPPER_FLOOR_Y));
   }
 
-  return !isPointBlocked(wx, sampleY, wz, 0.44, unlockedDoors);
+  return !isPointBlocked(wx, sampleY, wz, 0.44, openDoors);
 }
 
 /**
@@ -472,22 +597,20 @@ export function findHospitalNextTarget(
   toX: number,
   toY: number,
   toZ: number,
-  unlockedDoors: Set<string>
+  openDoors: Set<string>
 ): { reachable: boolean; targetX: number; targetZ: number } {
   const sameFloor = Math.abs(fromY - toY) < 1.6;
   const onRamp = fromY > 0.25 && fromY < UPPER_FLOOR_Y - 0.25;
 
-  // Direct unobstructed path with monster-sized corridor clearance
   if (
     sameFloor &&
     !onRamp &&
-    hasClearLineOfSight(fromX, fromY, fromZ, toX, toY, toZ, unlockedDoors, 0.46)
+    hasClearLineOfSight(fromX, fromY, fromZ, toX, toY, toZ, openDoors, 0.46)
   ) {
     return { reachable: true, targetX: toX, targetZ: toZ };
   }
 
   const start = toNavGrid(fromX, fromY, fromZ);
-  // If standing on the staircase ramp, bind start node to floor 0 ramp column
   if (fromX >= -3.4 && fromX <= 3.4 && fromZ >= -11.5 && fromZ <= 1.5) {
     start.floor = 0;
   }
@@ -541,18 +664,16 @@ export function findHospitalNextTarget(
       const wx = NAV_MIN_X + nx;
       const wz = NAV_MIN_Z + nz;
 
-      // Normal same-floor neighbor
       const nid = navIdx(floor, nx, nz);
-      if (!visited[nid] && (nid === goalId || isNavCellWalkable(floor, nx, nz, unlockedDoors))) {
+      if (!visited[nid] && (nid === goalId || isNavCellWalkable(floor, nx, nz, openDoors))) {
         visited[nid] = 1;
         parent[nid] = curr;
         queue[tail++] = nid;
       }
 
-      // Staircase portal connection between Floor 0 top of ramp (z=1) <-> Floor 1 landing (z=2)
       if (floor === 0 && gz === 1 - NAV_MIN_Z && nz === 2 - NAV_MIN_Z && wx >= -3 && wx <= 3) {
         const upId = navIdx(1, nx, nz);
-        if (!visited[upId] && isNavCellWalkable(1, nx, nz, unlockedDoors)) {
+        if (!visited[upId] && isNavCellWalkable(1, nx, nz, openDoors)) {
           visited[upId] = 1;
           parent[upId] = curr;
           queue[tail++] = upId;
@@ -565,7 +686,7 @@ export function findHospitalNextTarget(
         wx <= 3
       ) {
         const downId = navIdx(0, nx, nz);
-        if (!visited[downId] && isNavCellWalkable(0, nx, nz, unlockedDoors)) {
+        if (!visited[downId] && isNavCellWalkable(0, nx, nz, openDoors)) {
           visited[downId] = 1;
           parent[downId] = curr;
           queue[tail++] = downId;
@@ -578,7 +699,6 @@ export function findHospitalNextTarget(
     return { reachable: false, targetX: fromX, targetZ: fromZ };
   }
 
-  // Reconstruct path from start -> goal
   const path: { floor: number; wx: number; wz: number }[] = [];
   let trace = goalId;
   while (trace !== -1 && trace !== startId) {
@@ -595,7 +715,6 @@ export function findHospitalNextTarget(
     return { reachable: true, targetX: toX, targetZ: toZ };
   }
 
-  // String-pull: pick the furthest visible waypoint on the current floor so movement is smooth
   let best = path[0];
   for (let i = Math.min(path.length - 1, 6); i >= 1; i--) {
     const cand = path[i];
@@ -608,7 +727,7 @@ export function findHospitalNextTarget(
         cand.wx,
         cand.floor === 1 ? UPPER_FLOOR_Y : 0,
         cand.wz,
-        unlockedDoors,
+        openDoors,
         0.46
       )
     ) {

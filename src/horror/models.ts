@@ -1035,16 +1035,26 @@ export function createSurvivorModel(colorHex: string, withSpotLight = false): Su
   };
 }
 
+export interface HospitalDoorRig {
+  root: THREE.Group;
+  leftLeafPivot: THREE.Group;
+  rightLeafPivot: THREE.Group;
+  lockBolt: THREE.Mesh;
+  statusLedMat: THREE.MeshStandardMaterial;
+  setOpenProgress: (t: number, isLocked?: boolean) => void;
+}
+
 /**
- * Heavy Psychiatric Hospital Door with Frame, Recessed Vision Glass Panel & Push Bar.
+ * Heavy Psychiatric Hospital Door with Edge-Hinged Swinging Leaves, Sliding Lock Bolt & Status Indicator.
  */
 export function createHospitalDoorMesh(
   width: number,
   height: number,
   isExit: boolean,
   metalTex: THREE.CanvasTexture,
-  metalNormal?: THREE.Texture
-): THREE.Group {
+  metalNormal?: THREE.Texture,
+  initiallyLocked = false
+): HospitalDoorRig {
   const g = new THREE.Group();
   const leafMat = new THREE.MeshStandardMaterial({
     color: isExit ? 0x7f1d1d : 0x454e52,
@@ -1062,42 +1072,281 @@ export function createHospitalDoorMesh(
     color: isExit ? 0x99f6e4 : 0x64748b,
     roughness: 0.28,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.42,
     depthWrite: false,
   });
-
-  // Left & Right Door Panels + Center Vision Window Mullion
-  const panelH = height;
-  const leafLeft = new THREE.Mesh(new THREE.BoxGeometry(width * 0.48, panelH, 0.22), leafMat);
-  leafLeft.position.set(-width * 0.25, 0, 0);
-  leafLeft.castShadow = true;
-  const leafRight = new THREE.Mesh(new THREE.BoxGeometry(width * 0.48, panelH, 0.22), leafMat);
-  leafRight.position.set(width * 0.25, 0, 0);
-  leafRight.castShadow = true;
-  g.add(leafLeft, leafRight);
-
-  // Outer frame lintel & posts
-  const lintel = new THREE.Mesh(new THREE.BoxGeometry(width + 0.24, 0.22, 0.34), frameMat);
-  lintel.position.set(0, height / 2 + 0.05, 0);
-  const seam = new THREE.Mesh(new THREE.BoxGeometry(0.08, height, 0.26), frameMat);
-  g.add(lintel, seam);
-
-  // Frosted reinforcement glass strips & stainless push-bars
-  [-width * 0.25, width * 0.25].forEach((px) => {
-    const win = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.95, 0.25), glassMat);
-    win.position.set(px, 0.35, 0);
-    const bar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.025, 0.025, width * 0.34, 8),
-      new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.9, roughness: 0.2 })
-    );
-    bar.rotation.z = Math.PI / 2;
-    bar.position.set(px, -0.18, 0.14);
-    const barBack = bar.clone();
-    barBack.position.z = -0.14;
-    g.add(win, bar, barBack);
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    metalness: 0.9,
+    roughness: 0.2,
   });
 
-  return g;
+  // Outer frame lintel & side posts (fixed while doors swing open)
+  const lintel = new THREE.Mesh(new THREE.BoxGeometry(width + 0.26, 0.22, 0.34), frameMat);
+  lintel.position.set(0, height / 2 + 0.05, 0);
+  const leftPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, height, 0.32), frameMat);
+  leftPost.position.set(-width / 2 - 0.04, 0, 0);
+  const rightPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, height, 0.32), frameMat);
+  rightPost.position.set(width / 2 + 0.04, 0, 0);
+  g.add(lintel, leftPost, rightPost);
+
+  // Edge-hinged Left & Right Leaf Pivots
+  const leafWidth = width * 0.485;
+  const panelH = height - 0.04;
+
+  const leftLeafPivot = new THREE.Group();
+  leftLeafPivot.position.set(-width / 2, 0, 0);
+  const leafLeft = new THREE.Mesh(new THREE.BoxGeometry(leafWidth, panelH, 0.16), leafMat);
+  leafLeft.position.set(leafWidth / 2, 0, 0);
+  leafLeft.castShadow = true;
+  leftLeafPivot.add(leafLeft);
+
+  const rightLeafPivot = new THREE.Group();
+  rightLeafPivot.position.set(width / 2, 0, 0);
+  const leafRight = new THREE.Mesh(new THREE.BoxGeometry(leafWidth, panelH, 0.16), leafMat);
+  leafRight.position.set(-leafWidth / 2, 0, 0);
+  leafRight.castShadow = true;
+  rightLeafPivot.add(leafRight);
+
+  // Vision glass strips, hinges & stainless push-bars attached to each pivoting leaf
+  [
+    { pivot: leftLeafPivot, cx: leafWidth / 2, hingeX: 0.04 },
+    { pivot: rightLeafPivot, cx: -leafWidth / 2, hingeX: -0.04 },
+  ].forEach(({ pivot, cx, hingeX }) => {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.96, 0.19), glassMat);
+    win.position.set(cx, 0.35, 0);
+    const bar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.025, width * 0.32, 8),
+      chromeMat
+    );
+    bar.rotation.z = Math.PI / 2;
+    bar.position.set(cx, -0.18, 0.11);
+    const barBack = bar.clone();
+    barBack.position.z = -0.11;
+    pivot.add(win, bar, barBack);
+
+    [-height * 0.32, 0, height * 0.32].forEach((hy) => {
+      const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.18, 8), frameMat);
+      hinge.position.set(hingeX, hy, 0);
+      pivot.add(hinge);
+    });
+  });
+
+  // Heavy Sliding Lock Bolt spanning the center seam
+  const lockBolt = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.24), chromeMat);
+  lockBolt.position.set(0, -0.18, 0);
+  g.add(leftLeafPivot, rightLeafPivot, lockBolt);
+
+  // Status LED Lock Indicator Bar on both sides of door header
+  const initialColor = initiallyLocked ? 0xef4444 : 0xf59e0b;
+  const statusLedMat = new THREE.MeshStandardMaterial({
+    color: initialColor,
+    emissive: initialColor,
+    emissiveIntensity: 1.9,
+    roughness: 0.2,
+  });
+  const ledFront = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.09, 0.06), statusLedMat);
+  ledFront.position.set(0, height / 2 - 0.16, 0.16);
+  const ledBack = ledFront.clone();
+  ledBack.position.z = -0.16;
+  g.add(ledFront, ledBack);
+
+  const setOpenProgress = (t: number, isLocked = initiallyLocked) => {
+    const clamped = Math.max(0, Math.min(1, t));
+    // Phase 1 (0..0.28): Retract lock bolt smoothly
+    const boltPhase = Math.min(1, clamped / 0.28);
+    lockBolt.position.x = -0.38 * boltPhase;
+    lockBolt.scale.x = Math.max(0.15, 1 - 0.72 * boltPhase);
+    lockBolt.visible = clamped < 0.34;
+
+    // Phase 2 (0.15..1.0): Swing both door leaves outward ~97 degrees
+    const swingRaw = Math.max(0, Math.min(1, (clamped - 0.15) / 0.85));
+    const eased = 1 - Math.pow(1 - swingRaw, 3);
+    const angle = eased * (Math.PI * 0.54);
+    leftLeafPivot.rotation.y = -angle;
+    rightLeafPivot.rotation.y = angle;
+
+    const ledHex = clamped > 0.05 ? 0x22c55e : isLocked ? 0xef4444 : 0xf59e0b;
+    statusLedMat.color.setHex(ledHex);
+    statusLedMat.emissive.setHex(ledHex);
+  };
+
+  return {
+    root: g,
+    leftLeafPivot,
+    rightLeafPivot,
+    lockBolt,
+    statusLedMat,
+    setOpenProgress,
+  };
+}
+
+export interface ItemContainerRig {
+  root: THREE.Group;
+  itemAnchor: THREE.Group;
+  setOpenProgress: (t: number, hasItem?: boolean) => void;
+}
+
+/**
+ * Interactive 3D Drawer Chest or Medicine Cabinet holding a visible pickup inside.
+ */
+export function createItemContainerMesh(
+  kind: 'drawer' | 'cabinet',
+  woodTex: THREE.CanvasTexture,
+  metalTex: THREE.CanvasTexture,
+  metalNormal?: THREE.Texture
+): ItemContainerRig {
+  const root = new THREE.Group();
+  const itemAnchor = new THREE.Group();
+
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: woodTex,
+    color: 0x7c5a43,
+    roughness: 0.72,
+    metalness: 0.08,
+  });
+  const metalMat = new THREE.MeshStandardMaterial({
+    map: metalTex,
+    normalMap: metalNormal ?? null,
+    color: 0x4b5856,
+    roughness: 0.45,
+    metalness: 0.76,
+  });
+  const handleMat = new THREE.MeshStandardMaterial({
+    color: 0xd1d5db,
+    metalness: 0.9,
+    roughness: 0.22,
+  });
+  const indicatorMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.9,
+    roughness: 0.3,
+  });
+
+  if (kind === 'drawer') {
+    // Medical Wooden Desk/Chest with hollow upper drawer recess
+    const leftSide = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.88, 0.68), woodMat);
+    leftSide.position.set(-0.54, 0.44, 0);
+    leftSide.castShadow = true;
+    const rightSide = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.88, 0.68), woodMat);
+    rightSide.position.set(0.54, 0.44, 0);
+    rightSide.castShadow = true;
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.88, 0.06), woodMat);
+    backWall.position.set(0, 0.44, -0.31);
+    const topSlab = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.07, 0.74), woodMat);
+    topSlab.position.set(0, 0.88, 0);
+    topSlab.castShadow = true;
+    topSlab.receiveShadow = true;
+    const lowerBase = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.48, 0.64), woodMat);
+    lowerBase.position.set(0, 0.24, -0.01);
+    const lowerHandle = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.035, 0.05), handleMat);
+    lowerHandle.position.set(0, 0.28, 0.33);
+    root.add(leftSide, rightSide, backWall, topSlab, lowerBase, lowerHandle);
+
+    // Sliding Upper Drawer Box (starts flush inside chest, slides out +Z)
+    const drawerPivot = new THREE.Group();
+    drawerPivot.position.set(0, 0.66, 0);
+
+    const trayFloor = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.04, 0.58), woodMat);
+    trayFloor.position.set(0, -0.1, 0.01);
+    const trayLeft = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.2, 0.58), woodMat);
+    trayLeft.position.set(-0.46, 0, 0.01);
+    const trayRight = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.2, 0.58), woodMat);
+    trayRight.position.set(0.46, 0, 0.01);
+    const trayBack = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.2, 0.04), woodMat);
+    trayBack.position.set(0, 0, -0.26);
+    const trayFront = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.25, 0.05), woodMat);
+    trayFront.position.set(0, 0.01, 0.31);
+    const topHandle = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.06), handleMat);
+    topHandle.position.set(0, 0.02, 0.36);
+    const glint = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.018, 0.02), indicatorMat);
+    glint.position.set(0, 0.09, 0.34);
+
+    itemAnchor.position.set(0, 0.0, 0.05);
+    drawerPivot.add(trayFloor, trayLeft, trayRight, trayBack, trayFront, topHandle, glint, itemAnchor);
+    root.add(drawerPivot);
+
+    return {
+      root,
+      itemAnchor,
+      setOpenProgress: (t: number, hasItem = true) => {
+        const clamped = Math.max(0, Math.min(1, t));
+        const eased = 1 - Math.pow(1 - clamped, 3);
+        drawerPivot.position.z = eased * 0.52;
+        indicatorMat.emissiveIntensity = hasItem ? (clamped > 0.3 ? 1.5 : 0.9) : 0.08;
+      },
+    };
+  }
+
+  // Tall Medical Supply Cabinet with Recessed Shelf & Hinged Wire-Glass Door
+  const bottomBase = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.14, 0.62), metalMat);
+  bottomBase.position.set(0, 0.07, 0);
+  const topCap = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.1, 0.64), metalMat);
+  topCap.position.set(0, 1.72, 0);
+  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.66, 0.6), metalMat);
+  leftWall.position.set(-0.505, 0.9, 0);
+  leftWall.castShadow = true;
+  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.66, 0.6), metalMat);
+  rightWall.position.set(0.505, 0.9, 0);
+  rightWall.castShadow = true;
+  const backPlate = new THREE.Mesh(new THREE.BoxGeometry(1.04, 1.66, 0.06), metalMat);
+  backPlate.position.set(0, 0.9, -0.27);
+  const midShelf = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.05, 0.54), metalMat);
+  midShelf.position.set(0, 0.98, -0.01);
+  const lowShelf = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.05, 0.54), metalMat);
+  lowShelf.position.set(0, 0.52, -0.01);
+  root.add(bottomBase, topCap, leftWall, rightWall, backPlate, midShelf, lowShelf);
+
+  // Hinged Front Door Pivot on left edge
+  const doorPivot = new THREE.Group();
+  doorPivot.position.set(-0.48, 0.91, 0.29);
+
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x94a3b8,
+    roughness: 0.25,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+  });
+  const doorFrameBottom = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.54, 0.05), metalMat);
+  doorFrameBottom.position.set(0.48, -0.49, 0);
+  const doorFrameTop = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.14, 0.05), metalMat);
+  doorFrameTop.position.set(0.48, 0.68, 0);
+  const doorFrameLeft = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.85, 0.05), metalMat);
+  doorFrameLeft.position.set(0.05, 0.2, 0);
+  const doorFrameRight = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.85, 0.05), metalMat);
+  doorFrameRight.position.set(0.91, 0.2, 0);
+  const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.82, 0.025), glassMat);
+  doorGlass.position.set(0.48, 0.2, 0);
+  const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.06), handleMat);
+  doorHandle.position.set(0.88, 0.02, 0.045);
+  const glint = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.12, 0.02), indicatorMat);
+  glint.position.set(0.88, 0.2, 0.035);
+  doorPivot.add(
+    doorFrameBottom,
+    doorFrameTop,
+    doorFrameLeft,
+    doorFrameRight,
+    doorGlass,
+    doorHandle,
+    glint
+  );
+  root.add(doorPivot);
+
+  itemAnchor.position.set(0, 1.12, 0.04);
+  root.add(itemAnchor);
+
+  return {
+    root,
+    itemAnchor,
+    setOpenProgress: (t: number, hasItem = true) => {
+      const clamped = Math.max(0, Math.min(1, t));
+      const eased = 1 - Math.pow(1 - clamped, 3);
+      doorPivot.rotation.y = -eased * (Math.PI * 0.68);
+      indicatorMat.emissiveIntensity = hasItem ? (clamped > 0.3 ? 1.5 : 0.9) : 0.08;
+    },
+  };
 }
 
 /**

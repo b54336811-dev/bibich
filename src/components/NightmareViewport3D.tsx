@@ -25,6 +25,7 @@ import { horrorAudio } from '../horror/audio';
 import {
   EXIT_GOAL_POS,
   findHospitalNextTarget,
+  FREE_OPEN_DOOR_IDS,
   GENERATOR_POS,
   hasClearLineOfSight,
   HIDE_SPOTS,
@@ -43,6 +44,7 @@ import {
   createGeneratorMesh,
   createHospitalBedMesh,
   createHospitalDoorMesh,
+  createItemContainerMesh,
   createLockerMesh,
   createMonsterModel,
   createPineTreeGroup,
@@ -53,6 +55,8 @@ import {
   createWheelchairMesh,
   detectSoftwareWebGL,
   HorrorCinemaShader,
+  type HospitalDoorRig,
+  type ItemContainerRig,
   type SurvivorRig,
 } from '../horror/models';
 import {
@@ -110,6 +114,7 @@ interface NightmareViewport3DProps {
   }>;
   sharedCollectedRef: React.MutableRefObject<Set<string>>;
   sharedUnlockedDoorsRef: React.MutableRefObject<Set<string>>;
+  sharedOpenedContainersRef: React.MutableRefObject<Set<string>>;
   sharedProgressRef: React.MutableRefObject<{
     generatorOn: boolean;
     labOpened: boolean;
@@ -147,6 +152,7 @@ export function NightmareViewport3D({
   remoteMonsterRef,
   sharedCollectedRef,
   sharedUnlockedDoorsRef,
+  sharedOpenedContainersRef,
   sharedProgressRef,
   remoteAlertRef,
   speakingSet,
@@ -518,21 +524,44 @@ export function NightmareViewport3D({
       scene.add(tree);
     }
 
-    // Detailed Interactive Hospital Steel Doors with Vision Glass & Push Bars
-    const doorMeshes = new Map<string, THREE.Group>();
+    // Detailed Interactive Hospital Steel Doors with Hinged Swinging Leaves & Lock Bolts
+    const doorRigs = new Map<string, HospitalDoorRig>();
+    const doorAnimProgress = new Map<string, number>();
+    const stairSignMat = new THREE.MeshStandardMaterial({
+      color: 0x10b981,
+      emissive: 0x059669,
+      emissiveIntensity: 1.5,
+      roughness: 0.25,
+    });
     for (const d of HOSPITAL_DOORS) {
       const isExit = d.id === 'door_final_exit';
-      const doorGroup = createHospitalDoorMesh(
+      const doorRig = createHospitalDoorMesh(
         d.width,
         d.height,
         isExit,
         textures.rustedMetal,
-        textures.metalNormal
+        textures.metalNormal,
+        d.requiredFlag !== 'none'
       );
-      doorGroup.position.set(d.x, d.y + d.height / 2, d.z);
-      doorGroup.rotation.y = d.rotY;
-      scene.add(doorGroup);
-      doorMeshes.set(d.id, doorGroup);
+      doorRig.root.position.set(d.x, d.y + d.height / 2, d.z);
+      doorRig.root.rotation.y = d.rotY;
+      scene.add(doorRig.root);
+
+      if (
+        d.id === 'door_stair_west' ||
+        d.id === 'door_stair_east' ||
+        d.id === 'door_stair_north' ||
+        d.id === 'door_upper_stairs'
+      ) {
+        const signMesh = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.22, 0.42), stairSignMat);
+        signMesh.position.set(0, d.height / 2 + 0.28, 0);
+        doorRig.root.add(signMesh);
+      }
+
+      const initProg = sharedUnlockedDoorsRef.current.has(d.id) ? 1 : 0;
+      doorRig.setOpenProgress(initProg, d.requiredFlag !== 'none' && initProg < 0.5);
+      doorRigs.set(d.id, doorRig);
+      doorAnimProgress.set(d.id, initProg);
     }
 
     // Hiding Spots (Lockers & Tables)
@@ -587,35 +616,47 @@ export function NightmareViewport3D({
     exitBeacon.position.set(EXIT_GOAL_POS.x, 3.2, EXIT_GOAL_POS.z);
     scene.add(exitBeacon);
 
-    // Detailed Sculpted Pickups (Keys, Keycards, Batteries, Secret Files)
+    // Interactive 3D Drawers & Cabinets containing visible Pickups (press E to open, E to collect)
     const pickupMeshes = new Map<string, THREE.Group>();
+    const containerRigs = new Map<string, ItemContainerRig>();
+    const containerAnimProgress = new Map<string, number>();
     for (const p of HORROR_PICKUPS) {
+      const containerRig = createItemContainerMesh(
+        p.containerKind,
+        textures.woodDesk,
+        textures.rustedMetal,
+        textures.metalNormal
+      );
+      containerRig.root.position.set(p.x, p.y, p.z);
+      containerRig.root.rotation.y = p.containerRotY;
+      scene.add(containerRig.root);
+
       const g = new THREE.Group();
       if (p.kind === 'battery') {
         const body = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.11, 0.11, 0.32, 12),
+          new THREE.CylinderGeometry(0.085, 0.085, 0.24, 12),
           new THREE.MeshStandardMaterial({
             color: 0x16a34a,
             emissive: 0x15803d,
-            emissiveIntensity: 1.2,
+            emissiveIntensity: 1.25,
             metalness: 0.4,
             roughness: 0.35,
           })
         );
         const cap = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.05, 0.05, 0.06, 10),
+          new THREE.CylinderGeometry(0.04, 0.04, 0.05, 10),
           new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.9, roughness: 0.2 })
         );
-        cap.position.y = 0.18;
+        cap.position.y = 0.14;
         g.add(body, cap);
       } else if (p.kind === 'secret_file') {
         const folder = new THREE.Mesh(
-          new THREE.BoxGeometry(0.36, 0.035, 0.48),
+          new THREE.BoxGeometry(0.32, 0.035, 0.4),
           new THREE.MeshStandardMaterial({
             color: 0xfef3c7,
             emissive: 0xb45309,
-            emissiveIntensity: 0.7,
-            roughness: 0.8,
+            emissiveIntensity: 0.85,
+            roughness: 0.78,
           })
         );
         g.add(folder);
@@ -625,24 +666,33 @@ export function NightmareViewport3D({
         const keyMat = new THREE.MeshStandardMaterial({
           color: keyCol,
           emissive: keyCol,
-          emissiveIntensity: 1.5,
+          emissiveIntensity: 1.65,
           metalness: 0.82,
           roughness: 0.2,
         });
         if (p.kind === 'lab_keycard') {
-          const card = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.2, 0.02), keyMat);
+          const card = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.025, 0.18), keyMat);
           g.add(card);
         } else {
-          const bow = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.025, 8, 16), keyMat);
-          const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.28, 8), keyMat);
+          const bow = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.02, 8, 16), keyMat);
+          bow.rotation.x = Math.PI / 2;
+          const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.22, 8), keyMat);
           shaft.rotation.z = Math.PI / 2;
-          shaft.position.x = 0.2;
+          shaft.position.x = 0.16;
           g.add(bow, shaft);
         }
       }
-      g.position.set(p.x, p.y, p.z);
-      scene.add(g);
+      g.position.set(0, 0.05, 0);
+      containerRig.itemAnchor.add(g);
+
+      const initOpen = sharedOpenedContainersRef.current.has(p.id) ? 1 : 0;
+      const initHasItem = !sharedCollectedRef.current.has(p.id);
+      containerRig.setOpenProgress(initOpen, initHasItem);
+      g.visible = initHasItem;
+
       pickupMeshes.set(p.id, g);
+      containerRigs.set(p.id, containerRig);
+      containerAnimProgress.set(p.id, initOpen);
     }
 
     // Hyper-Detailed 24-Part Monster Rig with Shadow Dissolve Vortex
@@ -936,38 +986,28 @@ export function NightmareViewport3D({
         camera.updateProjectionMatrix();
       }
 
-      // Pickups
+      // Animate Drawers & Cabinets + Visible Interior Items
       for (const p of HORROR_PICKUPS) {
         const mesh = pickupMeshes.get(p.id);
+        const cRig = containerRigs.get(p.id);
         const collected = sharedCollectedRef.current.has(p.id);
+        const opened = sharedOpenedContainersRef.current.has(p.id);
         if (mesh) {
           mesh.visible = !collected;
-          if (!collected) mesh.rotation.y += dt * 1.8;
-        }
-        if (collected || !localAlive) continue;
-
-        const d = Math.hypot(px - p.x, pz - p.z);
-        if (d < 1.35 && Math.abs(py - (p.y - 0.9)) < 1.8) {
-          sharedCollectedRef.current.add(p.id);
-          if (isOnline) onSendNetRef.current({ type: 'horror:pickup', itemId: p.id });
-
-          if (p.kind === 'battery') {
-            batteryVal = Math.min(100, batteryVal + 45);
-            horrorAudio.playPickup('battery');
-            pushToast('تم شحن بطارية المصباح (+45%)');
-          } else if (p.kind === 'secret_file' && p.fileIndex !== undefined) {
-            const file = SECRET_FILES[p.fileIndex];
-            horrorAudio.playPickup('file');
-            setActiveFileModal(file);
-            if (document.pointerLockElement === canvasEl) document.exitPointerLock?.();
-          } else {
-            horrorAudio.playPickup('key');
-            pushToast(`تم العثور على: ${p.labelAr}`);
+          if (!collected && opened) {
+            mesh.position.y = 0.05 + Math.sin(elapsed * 3.2) * 0.015;
           }
+        }
+        if (cRig) {
+          const prevC = containerAnimProgress.get(p.id) ?? 0;
+          const targetC = opened ? 1 : 0;
+          const nextC = prevC + (targetC - prevC) * Math.min(1, dt * 6.5);
+          containerAnimProgress.set(p.id, nextC);
+          cRig.setOpenProgress(nextC, !collected);
         }
       }
 
-      // Interactions
+      // Interactions (Doors with Smooth Unlock Animation, Drawers/Cabinets Open -> E Pickup, Hiding, Generator)
       let nextPrompt: string | null = null;
       const wantsInteract = interactRequestedRef.current;
       interactRequestedRef.current = false;
@@ -983,52 +1023,97 @@ export function NightmareViewport3D({
             setHidingLabel(null);
           }
         } else {
-          for (const hs of HIDE_SPOTS) {
-            if (Math.hypot(px - hs.x, pz - hs.z) < 1.9 && Math.abs(py - hs.y) < 1.8) {
-              nextPrompt = `اضغط E للاختباء في: ${hs.labelAr}`;
-              if (wantsInteract) {
-                savedPreHidePos = {
-                  x: hs.x + hs.peekOffsetX,
-                  y: hs.y,
-                  z: hs.z + hs.peekOffsetZ,
-                };
-                hidingSpotId = hs.id;
-                px = hs.x;
-                py = hs.y;
-                pz = hs.z;
-                setHidingLabel(hs.labelAr);
+          // 1. Interactive Doors (Wing, Clinic, Stairwell, Upper Floors & Security Locks)
+          for (const door of HOSPITAL_DOORS) {
+            if (sharedUnlockedDoorsRef.current.has(door.id)) continue;
+            if (Math.hypot(px - door.x, pz - door.z) < 2.6 && Math.abs(py - door.y) < 1.8) {
+              const hasWard = sharedCollectedRef.current.has('ward_key');
+              const hasGenKey = sharedCollectedRef.current.has('generator_key');
+              const hasLabCard = sharedCollectedRef.current.has('lab_keycard');
+              const canOpen =
+                door.requiredFlag === 'none' ||
+                (door.requiredFlag === 'ward_key' && hasWard) ||
+                (door.requiredFlag === 'generator_key' && hasGenKey) ||
+                (door.requiredFlag === 'lab_access' &&
+                  sharedProgressRef.current.generatorOn &&
+                  hasLabCard) ||
+                (door.requiredFlag === 'exit_switch' && sharedProgressRef.current.exitActivated);
+
+              nextPrompt = canOpen ? `اضغط E لفتح ${door.labelAr}` : `مغلق: ${door.labelAr}`;
+              if (wantsInteract && canOpen) {
+                sharedUnlockedDoorsRef.current.add(door.id);
+                horrorAudio.playDoorSlam();
+                if (isOnline) onSendNetRef.current({ type: 'horror:unlock_door', doorId: door.id });
+                pushToast(`جاري فتح ${door.labelAr}`);
               }
               break;
             }
           }
 
+          // 2. Interactive Drawers & Cabinets (1st E opens container, 2nd E picks up visible item inside)
           if (!nextPrompt) {
-            for (const door of HOSPITAL_DOORS) {
-              if (sharedUnlockedDoorsRef.current.has(door.id)) continue;
-              if (Math.hypot(px - door.x, pz - door.z) < 2.6 && Math.abs(py - door.y) < 1.8) {
-                const hasWard = sharedCollectedRef.current.has('ward_key');
-                const hasGenKey = sharedCollectedRef.current.has('generator_key');
-                const hasLabCard = sharedCollectedRef.current.has('lab_keycard');
-                const canOpen =
-                  (door.requiredFlag === 'ward_key' && hasWard) ||
-                  (door.requiredFlag === 'generator_key' && hasGenKey) ||
-                  (door.requiredFlag === 'lab_access' &&
-                    sharedProgressRef.current.generatorOn &&
-                    hasLabCard) ||
-                  (door.requiredFlag === 'exit_switch' && sharedProgressRef.current.exitActivated);
-
-                nextPrompt = canOpen ? `اضغط E لفتح ${door.labelAr}` : `مغلق: ${door.labelAr}`;
-                if (wantsInteract && canOpen) {
-                  sharedUnlockedDoorsRef.current.add(door.id);
-                  horrorAudio.playDoorSlam();
-                  if (isOnline) onSendNetRef.current({ type: 'horror:unlock_door', doorId: door.id });
-                  pushToast(`تم فتح ${door.labelAr}`);
+            for (const p of HORROR_PICKUPS) {
+              if (sharedCollectedRef.current.has(p.id)) continue;
+              if (Math.hypot(px - p.x, pz - p.z) < 2.15 && Math.abs(py - p.y) < 1.8) {
+                const isOpen = sharedOpenedContainersRef.current.has(p.id);
+                if (!isOpen) {
+                  nextPrompt =
+                    p.containerKind === 'drawer' ? 'اضغط E لفتح الدرج' : 'اضغط E لفتح الخزانة';
+                  if (wantsInteract) {
+                    sharedOpenedContainersRef.current.add(p.id);
+                    horrorAudio.playFlashlightClick();
+                    if (isOnline) {
+                      onSendNetRef.current({ type: 'horror:open_container', containerId: p.id });
+                    }
+                  }
+                } else {
+                  nextPrompt = `اضغط E لأخذ: ${p.labelAr}`;
+                  if (wantsInteract) {
+                    sharedCollectedRef.current.add(p.id);
+                    if (isOnline) onSendNetRef.current({ type: 'horror:pickup', itemId: p.id });
+                    if (p.kind === 'battery') {
+                      batteryVal = Math.min(100, batteryVal + 45);
+                      horrorAudio.playPickup('battery');
+                      pushToast('تم شحن بطارية المصباح (+45%)');
+                    } else if (p.kind === 'secret_file' && p.fileIndex !== undefined) {
+                      const file = SECRET_FILES[p.fileIndex];
+                      horrorAudio.playPickup('file');
+                      setActiveFileModal(file);
+                      if (document.pointerLockElement === canvasEl) document.exitPointerLock?.();
+                    } else {
+                      horrorAudio.playPickup('key');
+                      pushToast(`تم أخذ: ${p.labelAr}`);
+                    }
+                  }
                 }
                 break;
               }
             }
           }
 
+          // 3. Hiding Lockers & Medical Tables
+          if (!nextPrompt) {
+            for (const hs of HIDE_SPOTS) {
+              if (Math.hypot(px - hs.x, pz - hs.z) < 1.9 && Math.abs(py - hs.y) < 1.8) {
+                nextPrompt = `اضغط E للاختباء في: ${hs.labelAr}`;
+                if (wantsInteract) {
+                  savedPreHidePos = {
+                    x: hs.x + hs.peekOffsetX,
+                    y: hs.y,
+                    z: hs.z + hs.peekOffsetZ,
+                  };
+                  hidingSpotId = hs.id;
+                  px = hs.x;
+                  py = hs.y;
+                  pz = hs.z;
+                  setHidingLabel(hs.labelAr);
+                }
+                break;
+              }
+            }
+          }
+
+          // 4. Electrical Generator
           if (
             !nextPrompt &&
             !sharedProgressRef.current.generatorOn &&
@@ -1048,6 +1133,7 @@ export function NightmareViewport3D({
             }
           }
 
+          // 5. Secret Lab Exit Switch
           if (
             !nextPrompt &&
             sharedProgressRef.current.generatorOn &&
@@ -1099,8 +1185,15 @@ export function NightmareViewport3D({
         }
       }
 
-      for (const [id, mesh] of doorMeshes.entries()) {
-        mesh.visible = !sharedUnlockedDoorsRef.current.has(id);
+      // Smoothly animate every door's lock bolt retraction & leaf hinge swing
+      for (const d of HOSPITAL_DOORS) {
+        const rig = doorRigs.get(d.id);
+        if (!rig) continue;
+        const isOpen = sharedUnlockedDoorsRef.current.has(d.id);
+        const prevD = doorAnimProgress.get(d.id) ?? 0;
+        const nextD = THREE.MathUtils.clamp(prevD + (isOpen ? 1 : -1) * dt * 2.1, 0, 1);
+        doorAnimProgress.set(d.id, nextD);
+        rig.setOpenProgress(nextD, d.requiredFlag !== 'none' && !isOpen);
       }
 
       if (sharedProgressRef.current.exitActivated && sharedProgressRef.current.exitTimerEnd) {
@@ -1114,11 +1207,15 @@ export function NightmareViewport3D({
         }
       }
 
-      // Monster AI: Multi-Floor BFS Pathfinding Across ALL Online Survivors + Shadow Dissolve + Arabic Voice Taunts
+      // Monster AI: Multi-Floor BFS Pathfinding Across ALL Online Survivors + Door Swinging + Shadow Dissolve
       let proxDanger = 0;
       if (mode.monsterEnabled) {
         const controlsMonster = !isOnline || isHostRef.current;
         if (controlsMonster) {
+          const monsterNavDoors = new Set<string>([
+            ...sharedUnlockedDoorsRef.current,
+            ...FREE_OPEN_DOOR_IDS,
+          ]);
           vanishTimer -= dt;
           stateTimer -= dt;
           navPathTimer -= dt;
@@ -1221,7 +1318,7 @@ export function NightmareViewport3D({
                     pt.x,
                     pt.y,
                     pt.z,
-                    sharedUnlockedDoorsRef.current
+                    monsterNavDoors
                   ).reachable
               );
               const pick =
@@ -1319,7 +1416,7 @@ export function NightmareViewport3D({
                   goalX,
                   goalY,
                   goalZ,
-                  sharedUnlockedDoorsRef.current
+                  monsterNavDoors
                 );
                 if (!cachedNavTarget.reachable && aiState === 'PATROL') {
                   patrolIdx = (patrolIdx + 1) % MONSTER_PATROL_POINTS.length;
@@ -1335,6 +1432,22 @@ export function NightmareViewport3D({
                 while (diff > Math.PI) diff -= Math.PI * 2;
                 while (diff < -Math.PI) diff += Math.PI * 2;
                 myaw += diff * Math.min(1, dt * 10);
+
+                // Monster physically pushes/swings open non-locked doors before stepping through
+                for (const door of HOSPITAL_DOORS) {
+                  if (door.requiredFlag !== 'none' || sharedUnlockedDoorsRef.current.has(door.id)) {
+                    continue;
+                  }
+                  if (Math.hypot(mx - door.x, mz - door.z) < 2.25 && Math.abs(my - door.y) < 1.8) {
+                    sharedUnlockedDoorsRef.current.add(door.id);
+                    if (Math.hypot(px - door.x, pz - door.z) < 22) {
+                      horrorAudio.playDoorSlam();
+                    }
+                    if (isOnline) {
+                      onSendNetRef.current({ type: 'horror:unlock_door', doorId: door.id });
+                    }
+                  }
+                }
 
                 const nextM = resolveCollisionMove(
                   mx,
@@ -1776,6 +1889,7 @@ export function NightmareViewport3D({
     remotePlayersRef,
     selfId,
     sharedCollectedRef,
+    sharedOpenedContainersRef,
     sharedProgressRef,
     sharedUnlockedDoorsRef,
     speechBubblesRef,

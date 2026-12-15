@@ -1,9 +1,10 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express from 'express';
+import express, { type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,6 +89,7 @@ interface HorrorRoomState {
   players: Map<string, HorrorOnlinePlayer>;
   collectedIds: Set<string>;
   unlockedDoors: Set<string>;
+  openedContainers: Set<string>;
   generatorOn: boolean;
   labOpened: boolean;
   exitActivated: boolean;
@@ -169,6 +171,7 @@ function seedPersistentServers() {
         players: new Map(),
         collectedIds: new Set(),
         unlockedDoors: new Set(),
+        openedContainers: new Set(),
         generatorOn: false,
         labOpened: false,
         exitActivated: false,
@@ -321,6 +324,7 @@ function serializeHorrorRoom(room: HorrorRoomState, selfId: string) {
     players: Array.from(room.players.values()),
     collectedIds: Array.from(room.collectedIds),
     unlockedDoors: Array.from(room.unlockedDoors),
+    openedContainers: Array.from(room.openedContainers),
     generatorOn: room.generatorOn,
     labOpened: room.labOpened,
     exitActivated: room.exitActivated,
@@ -349,6 +353,7 @@ function resetPersistentHorrorRoom(hRoom: HorrorRoomState) {
   hRoom.difficulty = hRoom.defaultDifficulty ?? hRoom.difficulty;
   hRoom.collectedIds.clear();
   hRoom.unlockedDoors.clear();
+  hRoom.openedContainers.clear();
   hRoom.generatorOn = false;
   hRoom.labOpened = false;
   hRoom.exitActivated = false;
@@ -499,6 +504,7 @@ function handleClientMessage(session: ClientSession, msg: Record<string, unknown
         players: new Map(),
         collectedIds: new Set(),
         unlockedDoors: new Set(),
+        openedContainers: new Set(),
         generatorOn: false,
         labOpened: false,
         exitActivated: false,
@@ -724,6 +730,7 @@ function handleClientMessage(session: ClientSession, msg: Record<string, unknown
       hRoom.status = 'PLAYING';
       hRoom.collectedIds.clear();
       hRoom.unlockedDoors.clear();
+      hRoom.openedContainers.clear();
       hRoom.generatorOn = false;
       hRoom.labOpened = false;
       hRoom.exitActivated = false;
@@ -812,6 +819,18 @@ function handleClientMessage(session: ClientSession, msg: Record<string, unknown
       broadcastRoom(hRoom, {
         type: 'horror:door_unlocked',
         doorId: msg.doorId,
+        playerName: hPlayer.name,
+      });
+      return;
+    }
+
+    if (msg.type === 'horror:open_container') {
+      if (typeof msg.containerId !== 'string' || msg.containerId.length > 40) return;
+      if (hRoom.openedContainers.has(msg.containerId)) return;
+      hRoom.openedContainers.add(msg.containerId);
+      broadcastRoom(hRoom, {
+        type: 'horror:container_opened',
+        containerId: msg.containerId,
         playerName: hPlayer.name,
       });
       return;
@@ -1065,9 +1084,599 @@ function drainSessionQueue(session: ClientSession): unknown[] {
   return rawList.map((r) => JSON.parse(r) as unknown);
 }
 
+// =========================================================================
+// Social Accounts, Friends, Requests & Real-Time Direct Messaging Store
+// =========================================================================
+const DATA_DIR = path.resolve(__dirname, '.data');
+const SOCIAL_STORE_PATH = path.resolve(DATA_DIR, 'social-store.json');
+if (!SOCIAL_STORE_PATH.startsWith(DATA_DIR + path.sep)) {
+  throw new Error('Invalid store path resolution');
+}
+
+const SESSION_SIGNING_SECRET =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
+    ? process.env.SESSION_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+const AVATAR_COLORS = ['#38bdf8', '#f59e0b', '#34d399', '#a78bfa', '#fb7185', '#22d3ee'];
+const USERNAME_REGEX = /^[a-zA-Z0-9._\-\u0600-\u06FF]{3,20}$/;
+
+interface StoredUser {
+  id: string;
+  username: string;
+  displayName: string;
+  passwordHash: string;
+  avatarColor: string;
+  createdAt: number;
+}
+
+interface StoredFriendRequest {
+  fromId: string;
+  toId: string;
+  createdAt: number;
+}
+
+interface StoredGameInvite {
+  game: 'bunny' | 'horror';
+  roomCode: string;
+}
+
+interface StoredDirectMessage {
+  id: string;
+  fromId: string;
+  toId: string;
+  text: string;
+  invite?: StoredGameInvite;
+  createdAt: number;
+  readAt: number | null;
+}
+
+interface SocialStoreData {
+  users: StoredUser[];
+  friendRequests: StoredFriendRequest[];
+  friendships: Array<[string, string]>;
+  messages: StoredDirectMessage[];
+}
+
+const socialStore: SocialStoreData = {
+  users: [],
+  friendRequests: [],
+  friendships: [],
+  messages: [],
+};
+
+const userLastActiveAt = new Map<string, number>();
+const revokedTokenSignatures = new Set<string>();
+const socialQueueByUser = new Map<string, Array<Record<string, unknown>>>();
+const socialWaitersByUser = new Map<string, Array<(events: Array<Record<string, unknown>>) => void>>();
+
+function loadSocialStore() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(SOCIAL_STORE_PATH)) {
+      const raw = fs.readFileSync(SOCIAL_STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<SocialStoreData>;
+      if (Array.isArray(parsed.users)) socialStore.users = parsed.users;
+      if (Array.isArray(parsed.friendRequests)) socialStore.friendRequests = parsed.friendRequests;
+      if (Array.isArray(parsed.friendships)) socialStore.friendships = parsed.friendships;
+      if (Array.isArray(parsed.messages)) socialStore.messages = parsed.messages;
+    }
+  } catch (err) {
+    console.warn('Could not load social store:', err);
+  }
+}
+
+let saveStoreTimer: NodeJS.Timeout | null = null;
+function scheduleSaveSocialStore() {
+  if (saveStoreTimer) return;
+  saveStoreTimer = setTimeout(() => {
+    saveStoreTimer = null;
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      const tmpPath = path.resolve(DATA_DIR, `social-store.${crypto.randomUUID()}.tmp`);
+      if (!tmpPath.startsWith(DATA_DIR + path.sep)) return;
+      fs.writeFileSync(tmpPath, JSON.stringify(socialStore), 'utf8');
+      fs.renameSync(tmpPath, SOCIAL_STORE_PATH);
+    } catch (err) {
+      console.warn('Failed saving social store:', err);
+    }
+  }, 150);
+}
+
+loadSocialStore();
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, hexKey] = parts;
+  if (!salt || !hexKey) return false;
+  const expected = Buffer.from(hexKey, 'hex');
+  const actual = crypto.scryptSync(password, salt, 64);
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+function issueAuthToken(userId: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      uid: userId,
+      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      jti: crypto.randomBytes(8).toString('hex'),
+    })
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAuthToken(token: string): StoredUser | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64 || revokedTokenSignatures.has(sigB64)) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sigB64, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      uid?: string;
+      exp?: number;
+    };
+    if (!decoded.uid || !decoded.exp || decoded.exp < Date.now()) return null;
+    const found = socialStore.users.find((u) => u.id === decoded.uid) ?? null;
+    if (found) userLastActiveAt.set(found.id, Date.now());
+    return found;
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerUser(req: Request): StoredUser | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const token = header.slice(7).trim();
+  if (!token) return null;
+  return verifyAuthToken(token);
+}
+
+function isUserOnline(userId: string): boolean {
+  const last = userLastActiveAt.get(userId) ?? 0;
+  return Date.now() - last < 45000;
+}
+
+function publicUserView(u: StoredUser) {
+  return {
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    avatarColor: u.avatarColor,
+    online: isUserOnline(u.id),
+  };
+}
+
+function pairKey(a: string, b: string): [string, string] {
+  return a < b ? [a, b] : [b, a];
+}
+
+function areFriends(a: string, b: string): boolean {
+  const [x, y] = pairKey(a, b);
+  return socialStore.friendships.some(([f1, f2]) => f1 === x && f2 === y);
+}
+
+function getFriendIds(userId: string): string[] {
+  const ids: string[] = [];
+  for (const [a, b] of socialStore.friendships) {
+    if (a === userId) ids.push(b);
+    else if (b === userId) ids.push(a);
+  }
+  return ids;
+}
+
+function pushSocialEvent(userId: string, event: Record<string, unknown>) {
+  const waiters = socialWaitersByUser.get(userId);
+  if (waiters && waiters.length > 0) {
+    const current = waiters.splice(0, waiters.length);
+    for (const cb of current) cb([event]);
+    return;
+  }
+  const q = socialQueueByUser.get(userId) ?? [];
+  q.push(event);
+  if (q.length > 80) q.shift();
+  socialQueueByUser.set(userId, q);
+}
+
+function buildUserOverview(user: StoredUser) {
+  const friendIds = getFriendIds(user.id);
+  const friends = friendIds
+    .map((fid) => {
+      const fu = socialStore.users.find((u) => u.id === fid);
+      if (!fu) return null;
+      const thread = socialStore.messages.filter(
+        (m) => (m.fromId === user.id && m.toId === fid) || (m.fromId === fid && m.toId === user.id)
+      );
+      const lastMessage = thread.length > 0 ? thread[thread.length - 1] : null;
+      const unreadCount = thread.filter((m) => m.toId === user.id && m.readAt === null).length;
+      return {
+        ...publicUserView(fu),
+        lastMessage,
+        unreadCount,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => (b.lastMessage?.createdAt ?? 0) - (a.lastMessage?.createdAt ?? 0));
+
+  const incomingRequests = socialStore.friendRequests
+    .filter((r) => r.toId === user.id)
+    .map((r) => {
+      const from = socialStore.users.find((u) => u.id === r.fromId);
+      return from ? { from: publicUserView(from), createdAt: r.createdAt } : null;
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  const outgoingRequests = socialStore.friendRequests
+    .filter((r) => r.fromId === user.id)
+    .map((r) => {
+      const to = socialStore.users.find((u) => u.id === r.toId);
+      return to ? { to: publicUserView(to), createdAt: r.createdAt } : null;
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  return {
+    user: publicUserView(user),
+    friends,
+    incomingRequests,
+    outgoingRequests,
+  };
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '128kb' }));
+
+  app.post('/api/auth/register', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const rawDisplay = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!USERNAME_REGEX.test(rawUsername)) {
+      res.status(400).json({
+        ok: false,
+        error: 'اسم المستخدم يجب أن يكون 3–20 حرفاً (أحرف أو أرقام أو . _ - فقط بدون مسافات).',
+      });
+      return;
+    }
+    const displayName = (rawDisplay || rawUsername).slice(0, 24);
+    if (displayName.length < 2) {
+      res.status(400).json({ ok: false, error: 'الاسم الظاهر يجب أن يكون حرفين على الأقل.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 72) {
+      res.status(400).json({ ok: false, error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل.' });
+      return;
+    }
+
+    if (socialStore.users.some((u) => u.username === rawUsername)) {
+      res.status(409).json({ ok: false, error: 'اسم المستخدم مستخدم بالفعل، اختر اسماً آخر.' });
+      return;
+    }
+
+    const newUser: StoredUser = {
+      id: crypto.randomUUID(),
+      username: rawUsername,
+      displayName,
+      passwordHash: hashPassword(password),
+      avatarColor: AVATAR_COLORS[socialStore.users.length % AVATAR_COLORS.length],
+      createdAt: Date.now(),
+    };
+    socialStore.users.push(newUser);
+    userLastActiveAt.set(newUser.id, Date.now());
+    scheduleSaveSocialStore();
+
+    const token = issueAuthToken(newUser.id);
+    res.status(201).json({ ok: true, token, ...buildUserOverview(newUser) });
+  });
+
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    const found = socialStore.users.find((u) => u.username === rawUsername);
+    if (!found || !verifyPassword(password, found.passwordHash)) {
+      res.status(401).json({ ok: false, error: 'اسم المستخدم أو كلمة المرور غير صحيحة.' });
+      return;
+    }
+
+    userLastActiveAt.set(found.id, Date.now());
+    const token = issueAuthToken(found.id);
+    res.json({ ok: true, token, ...buildUserOverview(found) });
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const header = req.headers.authorization;
+    if (header && header.startsWith('Bearer ')) {
+      const token = header.slice(7).trim();
+      const parts = token.split('.');
+      if (parts[1]) revokedTokenSignatures.add(parts[1]);
+    }
+    const user = extractBearerUser(req);
+    if (user) {
+      userLastActiveAt.delete(user.id);
+      const waiters = socialWaitersByUser.get(user.id);
+      if (waiters) {
+        for (const cb of waiters) cb([]);
+        socialWaitersByUser.delete(user.id);
+      }
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', (req: Request, res: Response) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'unauthorized' });
+      return;
+    }
+    res.json({ ok: true, ...buildUserOverview(user) });
+  });
+
+  app.get('/api/users/search', (req: Request, res: Response) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'سجّل دخولك أولاً للبحث عن الأصدقاء.' });
+      return;
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const results = socialStore.users
+      .filter((u) => {
+        if (u.id === user.id) return false;
+        if (!q) return true;
+        return u.username.includes(q) || u.displayName.toLowerCase().includes(q);
+      })
+      .slice(0, 15)
+      .map((u) => {
+        let relation: 'none' | 'friend' | 'incoming' | 'outgoing' = 'none';
+        if (areFriends(user.id, u.id)) {
+          relation = 'friend';
+        } else if (socialStore.friendRequests.some((r) => r.fromId === u.id && r.toId === user.id)) {
+          relation = 'incoming';
+        } else if (socialStore.friendRequests.some((r) => r.fromId === user.id && r.toId === u.id)) {
+          relation = 'outgoing';
+        }
+        return { ...publicUserView(u), relation };
+      });
+    res.json({ ok: true, results });
+  });
+
+  app.post('/api/friends/request', (req: Request, res: Response) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'unauthorized' });
+      return;
+    }
+    const body = (req.body ?? {}) as { targetUserId?: unknown };
+    const targetId = typeof body.targetUserId === 'string' ? body.targetUserId : '';
+    const target = socialStore.users.find((u) => u.id === targetId);
+    if (!target || target.id === user.id) {
+      res.status(400).json({ ok: false, error: 'المستخدم غير صالح.' });
+      return;
+    }
+    if (areFriends(user.id, target.id)) {
+      res.json({ ok: true, status: 'already_friends' });
+      return;
+    }
+
+    // If reverse request already exists, accept automatically!
+    const reverseIdx = socialStore.friendRequests.findIndex(
+      (r) => r.fromId === target.id && r.toId === user.id
+    );
+    if (reverseIdx >= 0) {
+      socialStore.friendRequests.splice(reverseIdx, 1);
+      socialStore.friendships.push(pairKey(user.id, target.id));
+      scheduleSaveSocialStore();
+      pushSocialEvent(target.id, { type: 'friend:accepted', by: publicUserView(user) });
+      pushSocialEvent(user.id, { type: 'friend:accepted', by: publicUserView(target) });
+      res.json({ ok: true, status: 'accepted' });
+      return;
+    }
+
+    const exists = socialStore.friendRequests.some(
+      (r) => r.fromId === user.id && r.toId === target.id
+    );
+    if (!exists) {
+      socialStore.friendRequests.push({ fromId: user.id, toId: target.id, createdAt: Date.now() });
+      scheduleSaveSocialStore();
+      pushSocialEvent(target.id, { type: 'friend:request', from: publicUserView(user) });
+    }
+    res.json({ ok: true, status: 'requested' });
+  });
+
+  app.post('/api/friends/respond', (req: Request, res: Response) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'unauthorized' });
+      return;
+    }
+    const body = (req.body ?? {}) as { fromUserId?: unknown; action?: unknown };
+    const fromId = typeof body.fromUserId === 'string' ? body.fromUserId : '';
+    const action = body.action === 'accept' ? 'accept' : body.action === 'decline' ? 'decline' : null;
+    if (!fromId || !action) {
+      res.status(400).json({ ok: false, error: 'طلب غير صالح.' });
+      return;
+    }
+    const idx = socialStore.friendRequests.findIndex(
+      (r) => r.fromId === fromId && r.toId === user.id
+    );
+    if (idx < 0) {
+      res.status(404).json({ ok: false, error: 'طلب الصداقة غير موجود.' });
+      return;
+    }
+    socialStore.friendRequests.splice(idx, 1);
+    if (action === 'accept' && !areFriends(user.id, fromId)) {
+      socialStore.friendships.push(pairKey(user.id, fromId));
+      pushSocialEvent(fromId, { type: 'friend:accepted', by: publicUserView(user) });
+    }
+    scheduleSaveSocialStore();
+    res.json({ ok: true, ...buildUserOverview(user) });
+  });
+
+  app.delete('/api/friends/:friendId', (req: Request, res: Response) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'unauthorized' });
+      return;
+    }
+    const friendId = req.params.friendId;
+    const [x, y] = pairKey(user.id, friendId);
+    socialStore.friendships = socialStore.friendships.filter(([a, b]) => !(a === x && b === y));
+    scheduleSaveSocialStore();
+    pushSocialEvent(friendId, { type: 'friend:removed', byId: user.id });
+    res.json({ ok: true, ...buildUserOverview(user) });
+  });
+
+  app.get('/api/dm/messages', (req: Request, res: Response) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'unauthorized' });
+      return;
+    }
+    const friendId = typeof req.query.friendId === 'string' ? req.query.friendId : '';
+    if (!friendId || !areFriends(user.id, friendId)) {
+      res.status(403).json({ ok: false, error: 'يجب أن تكونا صديقين لعرض المحادثة.' });
+      return;
+    }
+    let changed = false;
+    const now = Date.now();
+    const list = socialStore.messages
+      .filter((m) => (m.fromId === user.id && m.toId === friendId) || (m.fromId === friendId && m.toId === user.id))
+      .slice(-100);
+    for (const m of list) {
+      if (m.toId === user.id && m.readAt === null) {
+        m.readAt = now;
+        changed = true;
+      }
+    }
+    if (changed) scheduleSaveSocialStore();
+    res.json({ ok: true, messages: list });
+  });
+
+  app.post('/api/dm/send', (req: Request, res: Response) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'unauthorized' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      toUserId?: unknown;
+      text?: unknown;
+      invite?: { game?: unknown; roomCode?: unknown };
+    };
+    const toUserId = typeof body.toUserId === 'string' ? body.toUserId : '';
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 500) : '';
+    if (!toUserId || !areFriends(user.id, toUserId)) {
+      res.status(403).json({ ok: false, error: 'لا يمكنك إرسال رسالة إلا للأصدقاء.' });
+      return;
+    }
+
+    let invite: StoredGameInvite | undefined;
+    if (body.invite && typeof body.invite === 'object') {
+      const game = body.invite.game === 'horror' ? 'horror' : body.invite.game === 'bunny' ? 'bunny' : null;
+      const roomCode =
+        typeof body.invite.roomCode === 'string'
+          ? body.invite.roomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+          : '';
+      if (game && roomCode.length >= 4) {
+        invite = { game, roomCode };
+      }
+    }
+
+    if (!text && !invite) {
+      res.status(400).json({ ok: false, error: 'الرسالة فارغة.' });
+      return;
+    }
+
+    const msg: StoredDirectMessage = {
+      id: crypto.randomUUID(),
+      fromId: user.id,
+      toId: toUserId,
+      text: text || `دعوة للانضمام إلى غرفة #${invite?.roomCode}`,
+      invite,
+      createdAt: Date.now(),
+      readAt: null,
+    };
+    socialStore.messages.push(msg);
+    if (socialStore.messages.length > 4000) {
+      socialStore.messages.splice(0, socialStore.messages.length - 4000);
+    }
+    scheduleSaveSocialStore();
+
+    pushSocialEvent(toUserId, { type: 'dm:new', message: msg, from: publicUserView(user) });
+    res.status(201).json({ ok: true, message: msg });
+  });
+
+  app.get('/api/social/poll', (req: Request, res: Response) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'unauthorized' });
+      return;
+    }
+    const q = socialQueueByUser.get(user.id);
+    if (q && q.length > 0) {
+      const drained = q.splice(0, q.length);
+      res.json({ ok: true, events: drained });
+      return;
+    }
+
+    let settled = false;
+    let timer: NodeJS.Timeout | null = null;
+    const waiters = socialWaitersByUser.get(user.id) ?? [];
+    socialWaitersByUser.set(user.id, waiters);
+
+    const resolvePoll = (events: Array<Record<string, unknown>>) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (!res.headersSent) res.json({ ok: true, events });
+    };
+
+    waiters.push(resolvePoll);
+    timer = setTimeout(() => {
+      const list = socialWaitersByUser.get(user.id);
+      if (list) {
+        const idx = list.indexOf(resolvePoll);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      resolvePoll([]);
+    }, 15000);
+
+    req.on('close', () => {
+      const list = socialWaitersByUser.get(user.id);
+      if (list) {
+        const idx = list.indexOf(resolvePoll);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      if (timer) clearTimeout(timer);
+      settled = true;
+    });
+  });
 
   app.get('/api/health', (_req, res) => {
     let onlinePlayers = 0;
@@ -1267,7 +1876,7 @@ async function startServer() {
         session.isAlive = false;
         session.ws.ping();
       } else if (session.transport === 'http') {
-        if (now - session.lastSeenAt > 35000) {
+        if (now - session.lastSeenAt > 60000) {
           removePlayerFromCurrentRoom(session);
           for (const w of session.waiters) w([]);
           session.waiters = [];

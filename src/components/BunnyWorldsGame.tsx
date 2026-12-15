@@ -63,6 +63,7 @@ import {
 } from '../game/renderer';
 import type { GameScreen, OutfitId, SaveProgress, WorldId } from '../game/types';
 import { VoiceChatManager } from '../game/voice';
+import { buildRoomInviteUrl, getSharedOrigin, isDevPreviewOrigin } from '../utils/appUrl';
 import { useSmartDeviceMode } from '../utils/deviceMode';
 
 interface BunnyWorldsGameProps {
@@ -70,6 +71,8 @@ interface BunnyWorldsGameProps {
   coverImage: string;
   standaloneMode?: boolean;
   initialRoomCode?: string | null;
+  defaultPlayerName?: string;
+  onActiveRoomChange?: (roomCode: string | null) => void;
 }
 
 const CANVAS_W = 880;
@@ -82,6 +85,8 @@ export function BunnyWorldsGame({
   coverImage,
   standaloneMode = false,
   initialRoomCode = null,
+  defaultPlayerName,
+  onActiveRoomChange,
 }: BunnyWorldsGameProps) {
   const { isTouchDevice } = useSmartDeviceMode();
   const [save, setSave] = useState<SaveProgress>(() => loadProgress());
@@ -98,8 +103,9 @@ export function BunnyWorldsGame({
 
   // Online Multiplayer State
   const [isOnlineMode, setIsOnlineMode] = useState<boolean>(false);
+  const nameEditedRef = useRef<boolean>(false);
   const [playerName, setPlayerName] = useState<string>(
-    () => `أرنب #${100 + Math.floor(Math.random() * 899)}`
+    () => defaultPlayerName?.trim() || `أرنب #${100 + Math.floor(Math.random() * 899)}`
   );
   const [joinCodeInput, setJoinCodeInput] = useState<string>(initialRoomCode ?? '');
   const [wsConnected, setWsConnected] = useState<boolean>(false);
@@ -151,6 +157,24 @@ export function BunnyWorldsGame({
   activeOutfitRef.current = activeOutfit;
   const playerNameRef = useRef(playerName);
   playerNameRef.current = playerName;
+  const onActiveRoomChangeRef = useRef(onActiveRoomChange);
+  onActiveRoomChangeRef.current = onActiveRoomChange;
+
+  useEffect(() => {
+    if (defaultPlayerName?.trim() && !nameEditedRef.current) {
+      setPlayerName(defaultPlayerName.trim().slice(0, 16));
+    }
+  }, [defaultPlayerName]);
+
+  useEffect(() => {
+    onActiveRoomChangeRef.current?.(roomState ? roomState.roomCode : null);
+  }, [roomState?.roomCode]);
+
+  useEffect(() => {
+    return () => {
+      onActiveRoomChangeRef.current?.(null);
+    };
+  }, []);
 
   // Persist save changes
   useEffect(() => {
@@ -637,7 +661,7 @@ export function BunnyWorldsGame({
   const handleCopyInviteLink = async () => {
     if (!roomState) return;
     try {
-      const inviteUrl = `${window.location.origin}/?game=bunny&room=${roomState.roomCode}`;
+      const inviteUrl = buildRoomInviteUrl('bunny', roomState.roomCode);
       await navigator.clipboard.writeText(inviteUrl);
       setInviteCopied(true);
       window.setTimeout(() => setInviteCopied(false), 2400);
@@ -1435,6 +1459,22 @@ export function BunnyWorldsGame({
               </div>
             )}
 
+            {isDevPreviewOrigin() && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+                <p className="leading-relaxed">
+                  أنت داخل رابط المعاينة الخاص بالمطوّر؛ ليتمكّن صديقك من دخول نفس السيرفر معك من هاتفه أو متصفحه، افتح رابط التطبيق العام المشترك.
+                </p>
+                <a
+                  href={getSharedOrigin()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="shrink-0 rounded-lg bg-amber-400 px-3 py-1.5 font-bold text-black hover:bg-amber-300"
+                >
+                  فتح الرابط المشترك للأصدقاء
+                </a>
+              </div>
+            )}
+
             {!roomState ? (
               <div className="mt-6 space-y-6">
                 <div className="flex flex-wrap items-end justify-between gap-4">
@@ -1450,7 +1490,10 @@ export function BunnyWorldsGame({
                       type="text"
                       maxLength={16}
                       value={playerName}
-                      onChange={(e) => setPlayerName(e.target.value)}
+                      onChange={(e) => {
+                        nameEditedRef.current = true;
+                        setPlayerName(e.target.value);
+                      }}
                       placeholder="اكتب اسمك هنا"
                       className="mt-2 w-full max-w-sm rounded-xl border border-white/15 bg-[#181D2F] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
                     />
