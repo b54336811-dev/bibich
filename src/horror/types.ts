@@ -216,6 +216,15 @@ export interface HorrorChatMessage {
   timestamp: number;
 }
 
+export interface PublicHorrorRoom {
+  code: string;
+  hostName: string;
+  difficulty: HorrorDifficulty;
+  status: 'LOBBY' | 'PLAYING';
+  playerCount: number;
+  maxPlayers: number;
+}
+
 export interface HorrorRoomSnapshot {
   type: 'horror:room_state';
   selfId: string;
@@ -223,6 +232,7 @@ export interface HorrorRoomSnapshot {
   hostId: string;
   difficulty: HorrorDifficulty;
   status: 'LOBBY' | 'PLAYING';
+  isPublic?: boolean;
   players: HorrorOnlinePlayer[];
   collectedIds: string[];
   unlockedDoors: string[];
@@ -234,6 +244,7 @@ export interface HorrorRoomSnapshot {
 
 export type HorrorServerEvent =
   | { type: 'error'; message: string }
+  | { type: 'rooms:listed'; bunnyRooms: unknown[]; horrorRooms: PublicHorrorRoom[] }
   | HorrorRoomSnapshot
   | {
       type: 'horror:started';
@@ -260,10 +271,11 @@ export type HorrorServerEvent =
       playerId: string;
       playerName: string;
     }
-  | { type: 'horror:door_unlocked'; doorId: string }
+  | { type: 'horror:door_unlocked'; doorId: string; playerName?: string }
   | { type: 'horror:generator_started'; playerName: string }
   | { type: 'horror:lab_opened'; playerName: string }
-  | { type: 'horror:exit_started'; timerEnd: number }
+  | { type: 'horror:exit_started'; timerEnd: number; playerName?: string }
+  | { type: 'horror:player_downed'; playerId: string; playerName: string }
   | {
       type: 'horror:monster_synced';
       x: number;
@@ -291,7 +303,16 @@ export type HorrorServerEvent =
     };
 
 export type HorrorClientMessage =
-  | { type: 'horror:join'; roomCode?: string; create?: boolean; name: string }
+  | { type: 'rooms:list' }
+  | {
+      type: 'horror:join';
+      roomCode?: string;
+      create?: boolean;
+      quickMatch?: boolean;
+      isPublic?: boolean;
+      difficulty?: HorrorDifficulty;
+      name: string;
+    }
   | { type: 'horror:update_mode'; difficulty: HorrorDifficulty }
   | { type: 'horror:start' }
   | { type: 'horror:back_to_lobby' }
@@ -311,6 +332,7 @@ export type HorrorClientMessage =
   | { type: 'horror:generator_on' }
   | { type: 'horror:lab_open' }
   | { type: 'horror:activate_exit'; durationSec: number }
+  | { type: 'horror:player_down' }
   | {
       type: 'horror:monster_sync';
       x: number;

@@ -65,6 +65,7 @@ import {
   type MonsterAIState,
   type SecretFile,
 } from '../horror/types';
+import { useSmartDeviceMode } from '../utils/deviceMode';
 
 interface ProjectedTag {
   id: string;
@@ -76,9 +77,21 @@ interface ProjectedTag {
   chatText?: string;
 }
 
+interface TeammateHudItem {
+  id: string;
+  name: string;
+  color: string;
+  alive: boolean;
+  hiding: boolean;
+  escaped: boolean;
+  distanceM: number;
+  speaking: boolean;
+}
+
 interface NightmareViewport3DProps {
   difficulty: HorrorDifficulty;
   isOnline: boolean;
+  wsConnected?: boolean;
   isHost: boolean;
   selfId: string | null;
   playerName: string;
@@ -103,6 +116,7 @@ interface NightmareViewport3DProps {
     exitActivated: boolean;
     exitTimerEnd: number | null;
   }>;
+  remoteAlertRef?: React.MutableRefObject<{ text: string; seq: number }>;
   speakingSet: Record<string, boolean>;
   chatMessages: HorrorChatMessage[];
   speechBubblesRef: React.MutableRefObject<Map<string, { text: string; expiresAt: number }>>;
@@ -118,19 +132,23 @@ interface NightmareViewport3DProps {
 
 const _projVec = new THREE.Vector3();
 const _lookDir = new THREE.Vector3();
+const _toPeer = new THREE.Vector3();
 
 export function NightmareViewport3D({
   difficulty,
   isOnline,
+  wsConnected = true,
   isHost,
   selfId,
   playerName,
   roomCode,
+  initialPlayers,
   remotePlayersRef,
   remoteMonsterRef,
   sharedCollectedRef,
   sharedUnlockedDoorsRef,
   sharedProgressRef,
+  remoteAlertRef,
   speakingSet,
   chatMessages,
   speechBubblesRef,
@@ -143,6 +161,10 @@ export function NightmareViewport3D({
   onLocalEnd,
   onExitToLobby,
 }: NightmareViewport3DProps) {
+  const { isTouchDevice } = useSmartDeviceMode();
+  const isTouchRef = useRef(isTouchDevice);
+  isTouchRef.current = isTouchDevice;
+
   const mode = useMemo(() => getHorrorModeConfig(difficulty), [difficulty]);
   const mountRef = useRef<HTMLDivElement | null>(null);
 
@@ -150,6 +172,8 @@ export function NightmareViewport3D({
   const [stamina, setStamina] = useState(100);
   const [flashlightOn, setFlashlightOn] = useState(true);
   const [hidingLabel, setHidingLabel] = useState<string | null>(null);
+  const [spectatorName, setSpectatorName] = useState<string | null>(null);
+  const [teammatesHud, setTeammatesHud] = useState<TeammateHudItem[]>([]);
   const [promptAr, setPromptAr] = useState<string | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(
     'تجوّل في المستشفى، اعثر على المفاتيح، وشغّل المولد الكهربائي للهرب.'
@@ -628,11 +652,19 @@ export function NightmareViewport3D({
 
     const remoteRigs = new Map<
       string,
-      { rig: SurvivorRig; prevX: number; prevZ: number; gaitPhase: number }
+      {
+        rig: SurvivorRig;
+        prevX: number;
+        prevZ: number;
+        gaitPhase: number;
+        smoothYaw: number;
+        smoothSpeed: number;
+      }
     >();
 
-    // Local Player State
-    let px = 0;
+    // Local Player State (spread spawn slots across lobby so online players don't stack)
+    const mySlotIdx = initialPlayers.findIndex((p) => p.id === selfId);
+    let px = mySlotIdx >= 0 ? Math.max(-2.2, Math.min(2.2, -1.5 + mySlotIdx * 1.0)) : 0;
     let py = 0;
     let pz = 14.5;
     let yaw = 0;
@@ -641,12 +673,15 @@ export function NightmareViewport3D({
     let batteryVal = 100;
     let staminaVal = 100;
     let torchOn = true;
+    let localAlive = true;
     let hidingSpotId: string | null = null;
-    let savedPreHidePos = { x: 0, y: 0, z: 14.5 };
+    let savedPreHidePos = { x: px, y: 0, z: 14.5 };
     let headBobPhase = 0;
     let lastFootstepPhase = 0;
     let gameEnded = false;
     let caughtFreezeTimer = 0;
+    let lastSeenAlertSeq = remoteAlertRef?.current.seq ?? 0;
+    let monsterChaseTargetId = 'self';
 
     // Monster Authoritative State (Spawned in open West Ward corridor, never inside locked Secret Lab)
     let mx = MONSTER_INITIAL_SPAWN.x;
@@ -666,13 +701,15 @@ export function NightmareViewport3D({
     let lastNetPlayerSent = 0;
     let lastNetMonsterSent = 0;
 
-    let draggingLook = false;
+    let lookPointerId: number | null = null;
     let prevPointerX = 0;
     let prevPointerY = 0;
 
     const canvasEl = renderer.domElement;
+    canvasEl.style.touchAction = 'none';
+
     const onCanvasClick = () => {
-      if (activeModalRef.current || gameEnded) return;
+      if (isTouchRef.current || activeModalRef.current || gameEnded) return;
       if (document.pointerLockElement !== canvasEl && canvasEl.requestPointerLock) {
         try {
           canvasEl.requestPointerLock();
@@ -686,34 +723,41 @@ export function NightmareViewport3D({
       setPointerLocked(document.pointerLockElement === canvasEl);
     };
 
-    const onMouseMove = (e: MouseEvent) => {
+    const onPointerMove = (e: PointerEvent) => {
       if (document.pointerLockElement === canvasEl) {
         yaw -= e.movementX * 0.0024;
         pitch = THREE.MathUtils.clamp(pitch - e.movementY * 0.0022, -1.15, 1.15);
-      } else if (draggingLook) {
+      } else if (lookPointerId !== null && e.pointerId === lookPointerId) {
         const dx = e.clientX - prevPointerX;
         const dy = e.clientY - prevPointerY;
         prevPointerX = e.clientX;
         prevPointerY = e.clientY;
-        yaw -= dx * 0.004;
-        pitch = THREE.MathUtils.clamp(pitch - dy * 0.0035, -1.15, 1.15);
+        const sens = e.pointerType === 'touch' ? 0.0052 : 0.004;
+        const pitchSens = e.pointerType === 'touch' ? 0.0044 : 0.0035;
+        yaw -= dx * sens;
+        pitch = THREE.MathUtils.clamp(pitch - dy * pitchSens, -1.15, 1.15);
       }
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      draggingLook = true;
-      prevPointerX = e.clientX;
-      prevPointerY = e.clientY;
+      if (lookPointerId === null) {
+        lookPointerId = e.pointerId;
+        prevPointerX = e.clientX;
+        prevPointerY = e.clientY;
+      }
     };
-    const onPointerUp = () => {
-      draggingLook = false;
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerId === lookPointerId) {
+        lookPointerId = null;
+      }
     };
 
     canvasEl.addEventListener('click', onCanvasClick);
     document.addEventListener('pointerlockchange', onPointerLockChange);
-    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('pointermove', onPointerMove);
     canvasEl.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
 
     horrorAudio.startAmbient();
     if (!isSoftwareGl) {
@@ -755,17 +799,25 @@ export function NightmareViewport3D({
       // Subtle atmospheric dust drift
       dustCloud.rotation.y += dt * 0.015;
 
+      // Surface teammate action alerts from online state
+      if (remoteAlertRef?.current && remoteAlertRef.current.seq !== lastSeenAlertSeq) {
+        lastSeenAlertSeq = remoteAlertRef.current.seq;
+        if (remoteAlertRef.current.text) {
+          pushToast(remoteAlertRef.current.text);
+        }
+      }
+
       // Flashlight toggle & battery
       if (flashlightToggleRequestedRef.current) {
         flashlightToggleRequestedRef.current = false;
-        if (batteryVal > 0.5) {
+        if (localAlive && batteryVal > 0.5) {
           torchOn = !torchOn;
           setFlashlightOn(torchOn);
           horrorAudio.playFlashlightClick();
         }
       }
 
-      if (torchOn && batteryVal > 0) {
+      if (localAlive && torchOn && batteryVal > 0) {
         batteryVal = Math.max(0, batteryVal - mode.batteryDrainPerSec * dt);
         if (batteryVal <= 0) {
           torchOn = false;
@@ -774,9 +826,9 @@ export function NightmareViewport3D({
         }
       }
       const lowFlicker =
-        torchOn && batteryVal < 18 ? (Math.sin(elapsed * 29) > -0.35 ? 1 : 0.14) : 1;
-      flashlight.intensity = torchOn ? 5.8 * lowFlicker : 0;
-      volumetricBeam.visible = torchOn && lowFlicker > 0.5;
+        localAlive && torchOn && batteryVal < 18 ? (Math.sin(elapsed * 29) > -0.35 ? 1 : 0.14) : 1;
+      flashlight.intensity = localAlive && torchOn ? 5.8 * lowFlicker : 0;
+      volumetricBeam.visible = localAlive && torchOn && lowFlicker > 0.5;
 
       // Handle dramatic Monster Catch Freeze Lunge before Game Over screen
       if (caughtFreezeTimer > 0) {
@@ -822,10 +874,10 @@ export function NightmareViewport3D({
         return;
       }
 
-      // Movement & Stamina
+      // Movement & Stamina (disabled while downed/spectating)
       let moveForward = 0;
       let moveRight = 0;
-      if (!activeModalRef.current && !hidingSpotId) {
+      if (localAlive && !activeModalRef.current && !hidingSpotId) {
         if (keysRef.current['KeyW'] || keysRef.current['ArrowUp']) moveForward += 1;
         if (keysRef.current['KeyS'] || keysRef.current['ArrowDown']) moveForward -= 1;
         if (keysRef.current['KeyD'] || keysRef.current['ArrowRight']) moveRight += 1;
@@ -835,6 +887,7 @@ export function NightmareViewport3D({
       }
 
       const wantsSprint =
+        localAlive &&
         Boolean(keysRef.current['ShiftLeft'] || keysRef.current['ShiftRight'] || touchSprintRef.current) &&
         (Math.abs(moveForward) > 0.1 || Math.abs(moveRight) > 0.1);
       const sprinting = wantsSprint && staminaVal > 4;
@@ -845,10 +898,10 @@ export function NightmareViewport3D({
       }
 
       const crouching = Boolean(keysRef.current['KeyC']) || Boolean(hidingSpotId);
-      const moveSpeed = hidingSpotId ? 0 : sprinting ? 6.2 : crouching ? 2.2 : 3.9;
+      const moveSpeed = !localAlive || hidingSpotId ? 0 : sprinting ? 6.2 : crouching ? 2.2 : 3.9;
 
       const mag = Math.hypot(moveForward, moveRight);
-      if (mag > 0.05) {
+      if (localAlive && mag > 0.05) {
         const nf = moveForward / Math.max(1, mag);
         const nr = moveRight / Math.max(1, mag);
         const sinY = Math.sin(yaw);
@@ -891,7 +944,7 @@ export function NightmareViewport3D({
           mesh.visible = !collected;
           if (!collected) mesh.rotation.y += dt * 1.8;
         }
-        if (collected) continue;
+        if (collected || !localAlive) continue;
 
         const d = Math.hypot(px - p.x, pz - p.z);
         if (d < 1.35 && Math.abs(py - (p.y - 0.9)) < 1.8) {
@@ -919,104 +972,107 @@ export function NightmareViewport3D({
       const wantsInteract = interactRequestedRef.current;
       interactRequestedRef.current = false;
 
-      if (hidingSpotId) {
-        nextPrompt = 'اضغط E للخروج من المخبأ';
-        if (wantsInteract) {
-          hidingSpotId = null;
-          px = savedPreHidePos.x;
-          py = savedPreHidePos.y;
-          pz = savedPreHidePos.z;
-          setHidingLabel(null);
-        }
-      } else {
-        for (const hs of HIDE_SPOTS) {
-          if (Math.hypot(px - hs.x, pz - hs.z) < 1.9 && Math.abs(py - hs.y) < 1.8) {
-            nextPrompt = `اضغط E للاختباء في: ${hs.labelAr}`;
-            if (wantsInteract) {
-              savedPreHidePos = {
-                x: hs.x + hs.peekOffsetX,
-                y: hs.y,
-                z: hs.z + hs.peekOffsetZ,
-              };
-              hidingSpotId = hs.id;
-              px = hs.x;
-              py = hs.y;
-              pz = hs.z;
-              setHidingLabel(hs.labelAr);
-            }
-            break;
+      if (localAlive) {
+        if (hidingSpotId) {
+          nextPrompt = 'اضغط E للخروج من المخبأ';
+          if (wantsInteract) {
+            hidingSpotId = null;
+            px = savedPreHidePos.x;
+            py = savedPreHidePos.y;
+            pz = savedPreHidePos.z;
+            setHidingLabel(null);
           }
-        }
-
-        if (!nextPrompt) {
-          for (const door of HOSPITAL_DOORS) {
-            if (sharedUnlockedDoorsRef.current.has(door.id)) continue;
-            if (Math.hypot(px - door.x, pz - door.z) < 2.6 && Math.abs(py - door.y) < 1.8) {
-              const hasWard = sharedCollectedRef.current.has('ward_key');
-              const hasGenKey = sharedCollectedRef.current.has('generator_key');
-              const hasLabCard = sharedCollectedRef.current.has('lab_keycard');
-              const canOpen =
-                (door.requiredFlag === 'ward_key' && hasWard) ||
-                (door.requiredFlag === 'generator_key' && hasGenKey) ||
-                (door.requiredFlag === 'lab_access' &&
-                  sharedProgressRef.current.generatorOn &&
-                  hasLabCard) ||
-                (door.requiredFlag === 'exit_switch' && sharedProgressRef.current.exitActivated);
-
-              nextPrompt = canOpen ? `اضغط E لفتح ${door.labelAr}` : `مغلق: ${door.labelAr}`;
-              if (wantsInteract && canOpen) {
-                sharedUnlockedDoorsRef.current.add(door.id);
-                horrorAudio.playDoorSlam();
-                if (isOnline) onSendNetRef.current({ type: 'horror:unlock_door', doorId: door.id });
-                pushToast(`تم فتح ${door.labelAr}`);
+        } else {
+          for (const hs of HIDE_SPOTS) {
+            if (Math.hypot(px - hs.x, pz - hs.z) < 1.9 && Math.abs(py - hs.y) < 1.8) {
+              nextPrompt = `اضغط E للاختباء في: ${hs.labelAr}`;
+              if (wantsInteract) {
+                savedPreHidePos = {
+                  x: hs.x + hs.peekOffsetX,
+                  y: hs.y,
+                  z: hs.z + hs.peekOffsetZ,
+                };
+                hidingSpotId = hs.id;
+                px = hs.x;
+                py = hs.y;
+                pz = hs.z;
+                setHidingLabel(hs.labelAr);
               }
               break;
             }
           }
-        }
 
-        if (
-          !nextPrompt &&
-          !sharedProgressRef.current.generatorOn &&
-          Math.hypot(px - GENERATOR_POS.x, pz - GENERATOR_POS.z) < 2.4 &&
-          py < 2
-        ) {
-          nextPrompt = 'اضغط E لتشغيل المولد الكهربائي';
-          if (wantsInteract) {
-            sharedProgressRef.current.generatorOn = true;
-            horrorAudio.playGeneratorStart();
-            if (isOnline) onSendNetRef.current({ type: 'horror:generator_on' });
-            pushToast('تم تشغيل المولد! ضوء الطوارئ يعمل الآن — احذر، الضجيج لفت انتباه الوحش!');
-            if (mode.monsterEnabled && (!isOnline || isHostRef.current)) {
-              aiState = 'SEARCH';
-              stateTimer = 8;
+          if (!nextPrompt) {
+            for (const door of HOSPITAL_DOORS) {
+              if (sharedUnlockedDoorsRef.current.has(door.id)) continue;
+              if (Math.hypot(px - door.x, pz - door.z) < 2.6 && Math.abs(py - door.y) < 1.8) {
+                const hasWard = sharedCollectedRef.current.has('ward_key');
+                const hasGenKey = sharedCollectedRef.current.has('generator_key');
+                const hasLabCard = sharedCollectedRef.current.has('lab_keycard');
+                const canOpen =
+                  (door.requiredFlag === 'ward_key' && hasWard) ||
+                  (door.requiredFlag === 'generator_key' && hasGenKey) ||
+                  (door.requiredFlag === 'lab_access' &&
+                    sharedProgressRef.current.generatorOn &&
+                    hasLabCard) ||
+                  (door.requiredFlag === 'exit_switch' && sharedProgressRef.current.exitActivated);
+
+                nextPrompt = canOpen ? `اضغط E لفتح ${door.labelAr}` : `مغلق: ${door.labelAr}`;
+                if (wantsInteract && canOpen) {
+                  sharedUnlockedDoorsRef.current.add(door.id);
+                  horrorAudio.playDoorSlam();
+                  if (isOnline) onSendNetRef.current({ type: 'horror:unlock_door', doorId: door.id });
+                  pushToast(`تم فتح ${door.labelAr}`);
+                }
+                break;
+              }
             }
           }
-        }
 
-        if (
-          !nextPrompt &&
-          sharedProgressRef.current.generatorOn &&
-          !sharedProgressRef.current.exitActivated &&
-          Math.hypot(px - LAB_SWITCH_POS.x, pz - LAB_SWITCH_POS.z) < 2.4 &&
-          py < 2
-        ) {
-          nextPrompt = 'اضغط E لتفعيل بوابة الخروج النهائية (بدء العد التنازلي!)';
-          if (wantsInteract) {
-            sharedProgressRef.current.labOpened = true;
-            sharedProgressRef.current.exitActivated = true;
-            sharedProgressRef.current.exitTimerEnd = Date.now() + mode.escapeTimerSec * 1000;
-            horrorAudio.playGeneratorStart();
-            if (isOnline) {
-              onSendNetRef.current({ type: 'horror:lab_open' });
-              onSendNetRef.current({ type: 'horror:activate_exit', durationSec: mode.escapeTimerSec });
+          if (
+            !nextPrompt &&
+            !sharedProgressRef.current.generatorOn &&
+            Math.hypot(px - GENERATOR_POS.x, pz - GENERATOR_POS.z) < 2.4 &&
+            py < 2
+          ) {
+            nextPrompt = 'اضغط E لتشغيل المولد الكهربائي';
+            if (wantsInteract) {
+              sharedProgressRef.current.generatorOn = true;
+              horrorAudio.playGeneratorStart();
+              if (isOnline) onSendNetRef.current({ type: 'horror:generator_on' });
+              pushToast('تم تشغيل المولد! ضوء الطوارئ يعمل الآن — احذر، الضجيج لفت انتباه الوحش!');
+              if (mode.monsterEnabled && (!isOnline || isHostRef.current)) {
+                aiState = 'SEARCH';
+                stateTimer = 8;
+              }
             }
-            pushToast('بوابة الخروج فُعّلت! اركض نحو الشمال الشرقي قبل انتهاء الوقت!');
+          }
+
+          if (
+            !nextPrompt &&
+            sharedProgressRef.current.generatorOn &&
+            !sharedProgressRef.current.exitActivated &&
+            Math.hypot(px - LAB_SWITCH_POS.x, pz - LAB_SWITCH_POS.z) < 2.4 &&
+            py < 2
+          ) {
+            nextPrompt = 'اضغط E لتفعيل بوابة الخروج النهائية (بدء العد التنازلي!)';
+            if (wantsInteract) {
+              sharedProgressRef.current.labOpened = true;
+              sharedProgressRef.current.exitActivated = true;
+              sharedProgressRef.current.exitTimerEnd = Date.now() + mode.escapeTimerSec * 1000;
+              horrorAudio.playGeneratorStart();
+              if (isOnline) {
+                onSendNetRef.current({ type: 'horror:lab_open' });
+                onSendNetRef.current({ type: 'horror:activate_exit', durationSec: mode.escapeTimerSec });
+              }
+              pushToast('بوابة الخروج فُعّلت! اركض نحو الشمال الشرقي قبل انتهاء الوقت!');
+            }
           }
         }
       }
 
       if (
+        localAlive &&
         sharedProgressRef.current.exitActivated &&
         Math.hypot(px - EXIT_GOAL_POS.x, pz - EXIT_GOAL_POS.z) < 2.2 &&
         py < 2
@@ -1058,7 +1114,7 @@ export function NightmareViewport3D({
         }
       }
 
-      // Monster AI: Multi-Floor BFS Pathfinding (Never Walks Through Walls!) + Shadow Dissolve + Arabic Voice Taunts
+      // Monster AI: Multi-Floor BFS Pathfinding Across ALL Online Survivors + Shadow Dissolve + Arabic Voice Taunts
       let proxDanger = 0;
       if (mode.monsterEnabled) {
         const controlsMonster = !isOnline || isHostRef.current;
@@ -1067,30 +1123,101 @@ export function NightmareViewport3D({
           stateTimer -= dt;
           navPathTimer -= dt;
 
-          const playerDist = Math.hypot(px - mx, pz - mz);
-          const canSeePlayer =
-            !hidingSpotId &&
-            playerDist < mode.sightRange &&
-            hasClearLineOfSight(mx, my, mz, px, py, pz, sharedUnlockedDoorsRef.current);
+          // Build candidate target list from ALL alive, non-hiding survivors (host + remote teammates)
+          interface MonsterTargetCandidate {
+            id: string;
+            x: number;
+            y: number;
+            z: number;
+            dist: number;
+            canSee: boolean;
+            heard: boolean;
+          }
+          const candidates: MonsterTargetCandidate[] = [];
+          if (localAlive) {
+            const dLocal = Math.hypot(px - mx, pz - mz);
+            candidates.push({
+              id: 'self',
+              x: px,
+              y: py,
+              z: pz,
+              dist: dLocal,
+              canSee:
+                !hidingSpotId &&
+                dLocal < mode.sightRange &&
+                hasClearLineOfSight(mx, my, mz, px, py, pz, sharedUnlockedDoorsRef.current),
+              heard:
+                !hidingSpotId &&
+                mag > 0.08 &&
+                dLocal < (sprinting ? mode.hearingRadiusSprint : mode.hearingRadiusWalk),
+            });
+          }
+          if (isOnline) {
+            for (const rp of remotePlayersRef.current.values()) {
+              if (rp.id === selfId || !rp.alive) continue;
+              const dPeer = Math.hypot(rp.renderX - mx, rp.renderZ - mz);
+              const peerSpd = remoteRigs.get(rp.id)?.smoothSpeed ?? 0;
+              candidates.push({
+                id: rp.id,
+                x: rp.renderX,
+                y: rp.renderY,
+                z: rp.renderZ,
+                dist: dPeer,
+                canSee:
+                  !rp.hiding &&
+                  dPeer < mode.sightRange &&
+                  hasClearLineOfSight(
+                    mx,
+                    my,
+                    mz,
+                    rp.renderX,
+                    rp.renderY,
+                    rp.renderZ,
+                    sharedUnlockedDoorsRef.current
+                  ),
+                heard:
+                  !rp.hiding &&
+                  peerSpd > 0.45 &&
+                  dPeer < (peerSpd > 4.6 ? mode.hearingRadiusSprint : mode.hearingRadiusWalk),
+              });
+            }
+          }
 
-          const heardPlayer =
-            !hidingSpotId &&
-            mag > 0.08 &&
-            playerDist < (sprinting ? mode.hearingRadiusSprint : mode.hearingRadiusWalk);
+          const seenTarget =
+            candidates
+              .filter((c) => c.canSee)
+              .sort((a, b) => a.dist - b.dist)[0] ?? null;
+          const heardTarget =
+            candidates
+              .filter((c) => c.heard)
+              .sort((a, b) => a.dist - b.dist)[0] ?? null;
+          const closestSurvivor =
+            candidates.sort((a, b) => a.dist - b.dist)[0] ?? {
+              id: 'self',
+              x: px,
+              y: py,
+              z: pz,
+              dist: Math.hypot(px - mx, pz - mz),
+              canSee: false,
+              heard: false,
+            };
+
+          const minSurvivorDist = closestSurvivor.dist;
 
           if (aiState === 'AMBUSH_VANISHED') {
             if (dissolveAlpha > 0) {
               dissolveAlpha = Math.max(0, dissolveAlpha - dt * 0.95);
             }
             if (stateTimer <= 0 && dissolveAlpha <= 0.01) {
-              // Choose an unblocked & reachable ambush point at least 9m away
-              const candidates = MONSTER_PATROL_POINTS.filter(
+              // Choose an unblocked & reachable ambush point at least 9m away from active survivor
+              const anchor = closestSurvivor;
+              const ambushPts = MONSTER_PATROL_POINTS.filter(
                 (pt) =>
-                  Math.hypot(pt.x - px, pt.z - pz) > 9 &&
+                  Math.hypot(pt.x - anchor.x, pt.z - anchor.z) > 9 &&
                   findHospitalNextTarget(
-                    px,
-                    py,
-                    pz,
+                    anchor.x,
+                    anchor.y,
+                    anchor.z,
                     pt.x,
                     pt.y,
                     pt.z,
@@ -1098,7 +1225,7 @@ export function NightmareViewport3D({
                   ).reachable
               );
               const pick =
-                candidates[Math.floor(Math.random() * candidates.length)] ?? MONSTER_PATROL_POINTS[0];
+                ambushPts[Math.floor(Math.random() * ambushPts.length)] ?? MONSTER_PATROL_POINTS[0];
               mx = pick.x;
               my = pick.y;
               mz = pick.z;
@@ -1112,20 +1239,22 @@ export function NightmareViewport3D({
               dissolveAlpha = Math.min(1, dissolveAlpha + dt * 1.05);
             }
 
-            if (canSeePlayer) {
+            if (seenTarget) {
+              monsterChaseTargetId = seenTarget.id;
               if (aiState !== 'CHASE') {
                 aiState = 'CHASE';
                 horrorAudio.playMonsterBreath(1);
                 showMonsterLine(horrorAudio.playMonsterVoiceLine('near'));
               }
               stateTimer = 4.5;
-            } else if (heardPlayer && aiState !== 'CHASE') {
+            } else if (heardTarget && aiState !== 'CHASE') {
+              monsterChaseTargetId = heardTarget.id;
               if (aiState !== 'SEARCH') {
                 showMonsterLine(horrorAudio.playMonsterVoiceLine('near'));
               }
               aiState = 'SEARCH';
               stateTimer = 5.0;
-            } else if (aiState === 'PATROL' && vanishTimer <= 0 && playerDist > 11) {
+            } else if (aiState === 'PATROL' && vanishTimer <= 0 && minSurvivorDist > 11) {
               aiState = 'AMBUSH_VANISHED';
               stateTimer = 4.2;
               horrorAudio.playShadowVanish(false);
@@ -1138,25 +1267,37 @@ export function NightmareViewport3D({
             }
 
             // Distant haunting Arabic taunts when roaming or searching far away
-            if (aiState === 'PATROL' && playerDist > 11.5 && playerDist < 34 && Math.random() < 0.004) {
+            if (
+              aiState === 'PATROL' &&
+              minSurvivorDist > 11.5 &&
+              minSurvivorDist < 34 &&
+              Math.random() < 0.004
+            ) {
               showMonsterLine(horrorAudio.playMonsterVoiceLine('distant'));
             }
 
-            let goalX = px;
-            let goalY = py;
-            let goalZ = pz;
+            const lockedTarget =
+              candidates.find((c) => c.id === monsterChaseTargetId) ?? closestSurvivor;
+
+            let goalX = lockedTarget.x;
+            let goalY = lockedTarget.y;
+            let goalZ = lockedTarget.z;
             let spd = mode.monsterPatrolSpeed;
 
             if (aiState === 'CHASE') {
               spd =
                 mode.monsterChaseSpeed *
                 (sharedProgressRef.current.exitActivated ? 1.12 : 1.0);
+              if (stateTimer <= 0 && !seenTarget) {
+                aiState = 'SEARCH';
+                stateTimer = 4.0;
+              }
             } else if (aiState === 'SEARCH') {
               spd = mode.monsterPatrolSpeed * 1.15;
               if (stateTimer <= 0) aiState = 'PATROL';
             } else if (aiState === 'PAUSED_STALK') {
               spd = 0;
-              myaw = Math.atan2(px - mx, pz - mz);
+              myaw = Math.atan2(lockedTarget.x - mx, lockedTarget.z - mz);
             } else {
               const wp = MONSTER_PATROL_POINTS[patrolIdx % MONSTER_PATROL_POINTS.length];
               goalX = wp.x;
@@ -1190,7 +1331,6 @@ export function NightmareViewport3D({
                 const toZ = cachedNavTarget.targetZ - mz;
                 const d = Math.hypot(toX, toZ) || 1;
                 const desiredYaw = Math.atan2(toX, toZ);
-                // Smooth angular turn without abrupt snapping
                 let diff = desiredYaw - myaw;
                 while (diff > Math.PI) diff -= Math.PI * 2;
                 while (diff < -Math.PI) diff += Math.PI * 2;
@@ -1265,19 +1405,25 @@ export function NightmareViewport3D({
           monsterRig.leftForearm.rotation.x = aiState === 'CHASE' ? -0.55 : -0.25;
           monsterRig.rightForearm.rotation.x = aiState === 'CHASE' ? -0.55 : -0.25;
           monsterRig.torsoGroup.rotation.z = Math.sin(elapsed * 2.5) * 0.04;
-          monsterRig.heartCore.scale.setScalar(0.92 + Math.sin(elapsed * (aiState === 'CHASE' ? 12 : 4)) * 0.18);
+          monsterRig.heartCore.scale.setScalar(
+            0.92 + Math.sin(elapsed * (aiState === 'CHASE' ? 12 : 4)) * 0.18
+          );
           monsterRig.jawPivot.rotation.x =
-            aiState === 'CHASE' ? 0.45 + Math.sin(elapsed * 14) * 0.12 : 0.12 + Math.sin(elapsed * 3) * 0.06;
+            aiState === 'CHASE'
+              ? 0.45 + Math.sin(elapsed * 14) * 0.12
+              : 0.12 + Math.sin(elapsed * 3) * 0.06;
           monsterRig.headGroup.rotation.z =
             aiState === 'PAUSED_STALK' ? Math.sin(elapsed * 20) * 0.28 : Math.sin(elapsed * 2) * 0.08;
 
-          const distToPlayer = Math.hypot(px - mx, pz - mz);
-          const heightDiff = Math.abs(py - my);
+          const distToPlayer = Math.hypot(camera.position.x - mx, camera.position.z - mz);
+          const heightDiff = Math.abs((localAlive ? py : camera.position.y - 1.66) - my);
 
           if (distToPlayer < 16 && heightDiff < 2.5 && dissolveAlpha > 0.35) {
             proxDanger = THREE.MathUtils.clamp(1 - (distToPlayer - 2.5) / 13.5, 0, 1);
-            horrorAudio.playHeartbeat(proxDanger);
-            horrorAudio.playMonsterBreath(proxDanger);
+            if (localAlive) {
+              horrorAudio.playHeartbeat(proxDanger);
+              horrorAudio.playMonsterBreath(proxDanger);
+            }
 
             monsterStepTimer -= dt;
             if (monsterStepTimer <= 0 && aiState !== 'PAUSED_STALK') {
@@ -1286,11 +1432,45 @@ export function NightmareViewport3D({
             }
           }
 
-          if (distToPlayer < 1.38 && heightDiff < 1.8 && !hidingSpotId && dissolveAlpha > 0.68) {
-            caughtFreezeTimer = 1.25;
+          if (
+            localAlive &&
+            Math.hypot(px - mx, pz - mz) < 1.38 &&
+            Math.abs(py - my) < 1.8 &&
+            !hidingSpotId &&
+            dissolveAlpha > 0.68
+          ) {
+            const anyTeammateAlive =
+              isOnline &&
+              Array.from(remotePlayersRef.current.values()).some(
+                (rp) => rp.id !== selfId && rp.alive && !rp.escaped
+              );
+
+            if (!anyTeammateAlive) {
+              caughtFreezeTimer = 1.25;
+              horrorAudio.playJumpScare();
+              showMonsterLine(horrorAudio.playMonsterVoiceLine('catch', true));
+              return;
+            }
+
+            // Downed -> Spectator Mode so surviving online teammates can keep playing!
+            localAlive = false;
+            hidingSpotId = null;
+            setHidingLabel(null);
             horrorAudio.playJumpScare();
             showMonsterLine(horrorAudio.playMonsterVoiceLine('catch', true));
-            return;
+            pushToast('أمسك بك الوحش! تتابع الآن كمشاهد لزملائك الناجين.');
+            onSendNetRef.current({ type: 'horror:player_down' });
+            onSendNetRef.current({
+              type: 'horror:move',
+              x: Math.round(px * 100) / 100,
+              y: Math.round(py * 100) / 100,
+              z: Math.round(pz * 100) / 100,
+              yaw: Math.round(yaw * 100) / 100,
+              hiding: false,
+              flashlightOn: false,
+              alive: false,
+              escaped: false,
+            });
           }
         }
       }
@@ -1299,7 +1479,7 @@ export function NightmareViewport3D({
         cinemaPass.uniforms.uTime.value = elapsed;
         cinemaPass.uniforms.uDanger.value = THREE.MathUtils.damp(
           cinemaPass.uniforms.uDanger.value,
-          proxDanger,
+          localAlive ? proxDanger : 0.15,
           5,
           dt
         );
@@ -1315,54 +1495,102 @@ export function NightmareViewport3D({
           z: Math.round(pz * 100) / 100,
           yaw: Math.round(yaw * 100) / 100,
           hiding: Boolean(hidingSpotId),
-          flashlightOn: torchOn,
-          alive: true,
+          flashlightOn: localAlive ? torchOn : false,
+          alive: localAlive,
           escaped: false,
         });
       }
 
-      // Camera Breathing, Strafe Roll & Hand-Sway Flashlight Alignment
-      const eyeHeight = hidingSpotId ? 0.72 : crouching ? 1.05 : 1.66;
-      const idleBreath = Math.sin(elapsed * 2.1) * 0.014;
-      const bobOffset = !hidingSpotId && mag > 0.05 ? Math.sin(headBobPhase) * 0.055 : idleBreath;
-      const dangerJitter = proxDanger > 0.4 ? (Math.random() - 0.5) * 0.016 * proxDanger : 0;
-      camRoll = THREE.MathUtils.damp(camRoll, -moveRight * 0.022, 8, dt);
+      // Camera: Living First-Person OR Smooth Spectator Follow on Downed
+      let activeSpectatorTargetName: string | null = null;
+      if (localAlive) {
+        const eyeHeight = hidingSpotId ? 0.72 : crouching ? 1.05 : 1.66;
+        const idleBreath = Math.sin(elapsed * 2.1) * 0.014;
+        const bobOffset = !hidingSpotId && mag > 0.05 ? Math.sin(headBobPhase) * 0.055 : idleBreath;
+        const dangerJitter = proxDanger > 0.4 ? (Math.random() - 0.5) * 0.016 * proxDanger : 0;
+        camRoll = THREE.MathUtils.damp(camRoll, -moveRight * 0.022, 8, dt);
 
-      camera.position.set(px + dangerJitter, py + eyeHeight + bobOffset, pz + dangerJitter);
-      camera.rotation.order = 'YXZ';
-      camera.rotation.y = yaw;
-      camera.rotation.x = pitch;
-      camera.rotation.z = camRoll;
+        camera.position.set(px + dangerJitter, py + eyeHeight + bobOffset, pz + dangerJitter);
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = yaw;
+        camera.rotation.x = pitch;
+        camera.rotation.z = camRoll;
 
-      camera.getWorldDirection(_lookDir);
-      const torchSway = Math.sin(headBobPhase * 0.5) * (mag > 0.05 ? 0.03 : 0.006);
-      flashlight.position.copy(camera.position).addScaledVector(_lookDir, 0.25);
-      flashlight.position.y += torchSway;
-      flashlight.target.position.copy(camera.position).addScaledVector(_lookDir, 10);
-      flashlight.target.position.y += torchSway * 1.4;
+        camera.getWorldDirection(_lookDir);
+        const torchSway = Math.sin(headBobPhase * 0.5) * (mag > 0.05 ? 0.03 : 0.006);
+        flashlight.position.copy(camera.position).addScaledVector(_lookDir, 0.25);
+        flashlight.position.y += torchSway;
+        flashlight.target.position.copy(camera.position).addScaledVector(_lookDir, 10);
+        flashlight.target.position.y += torchSway * 1.4;
+      } else {
+        const followTarget = Array.from(remotePlayersRef.current.values()).find(
+          (rp) => rp.id !== selfId && rp.alive
+        );
+        if (followTarget) {
+          activeSpectatorTargetName = followTarget.name;
+          const camBehind = resolveCollisionMove(
+            followTarget.renderX,
+            followTarget.renderY,
+            followTarget.renderZ,
+            Math.sin(followTarget.yaw) * 1.4,
+            Math.cos(followTarget.yaw) * 1.4,
+            0.25,
+            sharedUnlockedDoorsRef.current
+          );
+          camera.position.lerp(
+            _projVec.set(camBehind.x, camBehind.y + 1.9, camBehind.z),
+            1 - Math.exp(-8 * dt)
+          );
+          camera.lookAt(
+            followTarget.renderX - Math.sin(followTarget.yaw) * 4,
+            followTarget.renderY + 1.45,
+            followTarget.renderZ - Math.cos(followTarget.yaw) * 4
+          );
+          camera.getWorldDirection(_lookDir);
+        } else {
+          camera.position.set(px, py + 2.1, pz);
+          camera.getWorldDirection(_lookDir);
+        }
+      }
 
-      // Update Remote Teammates (Realistic Gait & Arm Animation + Projected Name Tags)
+      // Update Remote Teammates (Smoothed Interpolation & Rotation + Behind-Camera Culled Name Tags)
       const nextTags: ProjectedTag[] = [];
       const activeIds = new Set<string>();
+      const lerpAlpha = 1 - Math.exp(-14 * dt);
+
       for (const rp of remotePlayersRef.current.values()) {
         if (rp.id === selfId) continue;
         activeIds.add(rp.id);
 
-        rp.renderX += (rp.x - rp.renderX) * 0.28;
-        rp.renderY += (rp.y - rp.renderY) * 0.28;
-        rp.renderZ += (rp.z - rp.renderZ) * 0.28;
+        if (Math.hypot(rp.x - rp.renderX, rp.z - rp.renderZ) > 4 || Math.abs(rp.y - rp.renderY) > 2) {
+          rp.renderX = rp.x;
+          rp.renderY = rp.y;
+          rp.renderZ = rp.z;
+        } else {
+          rp.renderX += (rp.x - rp.renderX) * lerpAlpha;
+          rp.renderY += (rp.y - rp.renderY) * lerpAlpha;
+          rp.renderZ += (rp.z - rp.renderZ) * lerpAlpha;
+        }
 
         let entry = remoteRigs.get(rp.id);
         if (!entry) {
           const rig = createSurvivorModel(rp.color, true);
           scene.add(rig.root);
-          entry = { rig, prevX: rp.renderX, prevZ: rp.renderZ, gaitPhase: 0 };
+          entry = {
+            rig,
+            prevX: rp.renderX,
+            prevZ: rp.renderZ,
+            gaitPhase: 0,
+            smoothYaw: rp.yaw + Math.PI,
+            smoothSpeed: 0,
+          };
           remoteRigs.set(rp.id, entry);
         }
         const { rig } = entry;
         const stepDist = Math.hypot(rp.renderX - entry.prevX, rp.renderZ - entry.prevZ);
         entry.prevX = rp.renderX;
         entry.prevZ = rp.renderZ;
+        entry.smoothSpeed = THREE.MathUtils.damp(entry.smoothSpeed, stepDist / dt, 10, dt);
 
         if (stepDist > 0.008) {
           entry.gaitPhase += dt * Math.min(14, stepDist * 75);
@@ -1378,28 +1606,43 @@ export function NightmareViewport3D({
           rig.torsoGroup.position.y = 0.86 + Math.sin(elapsed * 2.2) * 0.01;
         }
 
+        const targetRigYaw = rp.yaw + Math.PI;
+        let yawDiff = targetRigYaw - entry.smoothYaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        entry.smoothYaw += yawDiff * Math.min(1, dt * 14);
+
         rig.root.position.set(rp.renderX, rp.renderY, rp.renderZ);
-        rig.root.rotation.y = rp.yaw + Math.PI;
+        rig.root.rotation.y = entry.smoothYaw;
         rig.root.visible = rp.alive && !rp.hiding;
         if (rig.flashlightCone) {
-          rig.flashlightCone.intensity = rp.flashlightOn && !rp.hiding ? 2.8 : 0;
+          rig.flashlightCone.intensity = rp.flashlightOn && rp.alive && !rp.hiding ? 2.8 : 0;
         }
 
-        _projVec.set(rp.renderX, rp.renderY + 2.15, rp.renderZ).project(camera);
-        if (_projVec.z < 1) {
-          const sx = ((_projVec.x + 1) / 2) * width;
-          const sy = ((-_projVec.y + 1) / 2) * height;
-          if (sx >= -80 && sx <= width + 80 && sy >= -40 && sy <= height + 40) {
-            const bubble = speechBubblesRef.current.get(rp.id);
-            nextTags.push({
-              id: rp.id,
-              name: rp.name,
-              color: rp.color,
-              screenX: sx,
-              screenY: sy,
-              speaking: Boolean(speakingRef.current[rp.id]),
-              chatText: bubble && bubble.expiresAt > now ? bubble.text : undefined,
-            });
+        if (rp.alive && !rp.hiding) {
+          _toPeer.set(
+            rp.renderX - camera.position.x,
+            rp.renderY + 2.15 - camera.position.y,
+            rp.renderZ - camera.position.z
+          );
+          if (_toPeer.lengthSq() > 0.02 && _toPeer.normalize().dot(_lookDir) > 0.2) {
+            _projVec.set(rp.renderX, rp.renderY + 2.15, rp.renderZ).project(camera);
+            if (_projVec.z < 1) {
+              const sx = ((_projVec.x + 1) / 2) * width;
+              const sy = ((-_projVec.y + 1) / 2) * height;
+              if (sx >= -80 && sx <= width + 80 && sy >= -40 && sy <= height + 40) {
+                const bubble = speechBubblesRef.current.get(rp.id);
+                nextTags.push({
+                  id: rp.id,
+                  name: rp.name,
+                  color: rp.color,
+                  screenX: sx,
+                  screenY: sy,
+                  speaking: Boolean(speakingRef.current[rp.id]),
+                  chatText: bubble && bubble.expiresAt > now ? bubble.text : undefined,
+                });
+              }
+            }
           }
         }
       }
@@ -1418,7 +1661,24 @@ export function NightmareViewport3D({
         setStamina(Math.round(staminaVal));
         setPromptAr(nextPrompt);
         setProjectedTags(nextTags);
-        setDangerLevel(proxDanger);
+        setDangerLevel(localAlive ? proxDanger : 0);
+        setSpectatorName(localAlive ? null : activeSpectatorTargetName ?? 'ناجٍ');
+
+        if (isOnline) {
+          const teamList: TeammateHudItem[] = Array.from(remotePlayersRef.current.values())
+            .filter((rp) => rp.id !== selfId)
+            .map((rp) => ({
+              id: rp.id,
+              name: rp.name,
+              color: rp.color,
+              alive: rp.alive,
+              hiding: rp.hiding,
+              escaped: rp.escaped,
+              distanceM: Math.round(Math.hypot(rp.renderX - px, rp.renderZ - pz)),
+              speaking: Boolean(speakingRef.current[rp.id]),
+            }));
+          setTeammatesHud(teamList);
+        }
 
         const filesCount = SECRET_FILES.filter((f) => sharedCollectedRef.current.has(f.id)).length;
         setHudProgress({
@@ -1483,9 +1743,10 @@ export function NightmareViewport3D({
       window.removeEventListener('resize', handleResize);
       canvasEl.removeEventListener('click', onCanvasClick);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
-      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('pointermove', onPointerMove);
       canvasEl.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       window.cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       if (document.pointerLockElement === canvasEl) {
@@ -1534,7 +1795,7 @@ export function NightmareViewport3D({
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-black select-none">
-      <div ref={mountRef} className="h-full w-full" />
+      <div ref={mountRef} className="h-full w-full touch-none" />
 
       {dangerLevel > 0.05 && (
         <div
@@ -1579,7 +1840,14 @@ export function NightmareViewport3D({
             {isOnline && roomCode && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono text-cyan-300">رمز {roomCode}</span>
+                <span className="inline-flex items-center gap-1 font-mono text-cyan-300">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      wsConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                    }`}
+                  />
+                  غرفة {roomCode}
+                </span>
               </>
             )}
             <span aria-hidden="true">·</span>
@@ -1603,7 +1871,46 @@ export function NightmareViewport3D({
               بطاقة المختبر
             </span>
           </div>
+
+          {isOnline && (
+            <div className="mt-2 border-t border-white/10 pt-2">
+              {teammatesHud.length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  لا يوجد زملاء آخرون حالياً — شارك رمز {roomCode} للانضمام المباشر.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {teammatesHud.map((tm) => (
+                    <div
+                      key={tm.id}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] ${
+                        tm.alive
+                          ? 'border-white/15 bg-black/50 text-slate-100'
+                          : 'border-rose-500/40 bg-rose-950/60 text-rose-300'
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full shrink-0"
+                        style={{ backgroundColor: tm.color }}
+                      />
+                      <span className="font-bold">{tm.name}</span>
+                      <span className="font-mono text-slate-400 tabular-nums">
+                        {!tm.alive ? 'سقط' : tm.hiding ? 'مختبئ' : `${tm.distanceM}م`}
+                      </span>
+                      {tm.speaking && <Mic className="h-3 w-3 text-emerald-400" />}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
+
+        {spectatorName && (
+          <div className="rounded-xl border border-amber-400/70 bg-amber-950/90 px-4 py-2 text-center text-xs font-bold text-amber-200">
+            وضع المشاهدة — تتابع الآن: {spectatorName} · استعمل المايك أو الدردشة لتوجيه فريقك!
+          </div>
+        )}
 
         {exitRemainingSec !== null && (
           <div className="rounded-xl border border-rose-500/70 bg-rose-950/90 px-5 py-2 text-center">
@@ -1691,92 +1998,115 @@ export function NightmareViewport3D({
         )}
       </div>
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-end justify-between gap-3 p-3 sm:p-4">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-white/15 bg-[#090B10]/90 p-2">
-          <div className="grid grid-cols-3 gap-1" dir="ltr">
-            <span />
-            <button
-              type="button"
-              aria-label="أمام"
-              onPointerDown={() => (joystickRef.current.dy = -1)}
-              onPointerUp={() => (joystickRef.current.dy = 0)}
-              onPointerLeave={() => (joystickRef.current.dy = 0)}
-              className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/10 text-xs font-bold text-white active:bg-rose-600 touch-none"
-            >
-              ▲
-            </button>
-            <span />
-            <button
-              type="button"
-              aria-label="يسار"
-              onPointerDown={() => (joystickRef.current.dx = -1)}
-              onPointerUp={() => (joystickRef.current.dx = 0)}
-              onPointerLeave={() => (joystickRef.current.dx = 0)}
-              className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/10 text-xs font-bold text-white active:bg-rose-600 touch-none"
-            >
-              ◀
-            </button>
-            <button
-              type="button"
-              aria-label="خلف"
-              onPointerDown={() => (joystickRef.current.dy = 1)}
-              onPointerUp={() => (joystickRef.current.dy = 0)}
-              onPointerLeave={() => (joystickRef.current.dy = 0)}
-              className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/10 text-xs font-bold text-white active:bg-rose-600 touch-none"
-            >
-              ▼
-            </button>
-            <button
-              type="button"
-              aria-label="يمين"
-              onPointerDown={() => (joystickRef.current.dx = 1)}
-              onPointerUp={() => (joystickRef.current.dx = 0)}
-              onPointerLeave={() => (joystickRef.current.dx = 0)}
-              className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/10 text-xs font-bold text-white active:bg-rose-600 touch-none"
-            >
-              ▶
-            </button>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <button
-              type="button"
-              onClick={() => (flashlightToggleRequestedRef.current = true)}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold ${
-                flashlightOn
-                  ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                  : 'border-white/15 bg-white/5 text-slate-300'
-              }`}
-            >
-              <Flashlight className="h-3.5 w-3.5" />
-              <span>كشاف (F)</span>
-            </button>
-
-            <div className="flex gap-1.5">
+      <div
+        dir="ltr"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-end justify-between gap-3 p-3 sm:p-4"
+      >
+        {/* Mobile/Touch Only: Arrows on physical LEFT + Touch Action Buttons */}
+        {isTouchDevice ? (
+          <div className="pointer-events-auto flex items-end gap-2.5 rounded-xl border border-white/15 bg-[#090B10]/90 p-2">
+            <div className="grid grid-cols-3 gap-1">
+              <span />
               <button
                 type="button"
-                onClick={() => (interactRequestedRef.current = true)}
-                className="inline-flex h-9 items-center gap-1 rounded-lg bg-rose-600 px-2.5 text-xs font-bold text-white active:bg-rose-500"
+                aria-label="أمام"
+                onPointerDown={() => (joystickRef.current.dy = -1)}
+                onPointerUp={() => (joystickRef.current.dy = 0)}
+                onPointerLeave={() => (joystickRef.current.dy = 0)}
+                onPointerCancel={() => (joystickRef.current.dy = 0)}
+                className="flex h-11 w-11 items-center justify-center rounded-lg bg-white/10 text-xs font-bold text-white active:bg-rose-600 touch-none"
               >
-                <DoorOpen className="h-3.5 w-3.5" />
-                <span>تفاعل/اختباء (E)</span>
+                ▲
+              </button>
+              <span />
+              <button
+                type="button"
+                aria-label="يسار"
+                onPointerDown={() => (joystickRef.current.dx = -1)}
+                onPointerUp={() => (joystickRef.current.dx = 0)}
+                onPointerLeave={() => (joystickRef.current.dx = 0)}
+                onPointerCancel={() => (joystickRef.current.dx = 0)}
+                className="flex h-11 w-11 items-center justify-center rounded-lg bg-white/10 text-xs font-bold text-white active:bg-rose-600 touch-none"
+              >
+                ◀
               </button>
               <button
                 type="button"
-                onPointerDown={() => (touchSprintRef.current = true)}
-                onPointerUp={() => (touchSprintRef.current = false)}
-                onPointerLeave={() => (touchSprintRef.current = false)}
-                className="inline-flex h-9 items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 text-xs font-bold text-white active:bg-amber-500 touch-none"
+                aria-label="خلف"
+                onPointerDown={() => (joystickRef.current.dy = 1)}
+                onPointerUp={() => (joystickRef.current.dy = 0)}
+                onPointerLeave={() => (joystickRef.current.dy = 0)}
+                onPointerCancel={() => (joystickRef.current.dy = 0)}
+                className="flex h-11 w-11 items-center justify-center rounded-lg bg-white/10 text-xs font-bold text-white active:bg-rose-600 touch-none"
               >
-                <Footprints className="h-3.5 w-3.5" />
-                <span>ركض</span>
+                ▼
+              </button>
+              <button
+                type="button"
+                aria-label="يمين"
+                onPointerDown={() => (joystickRef.current.dx = 1)}
+                onPointerUp={() => (joystickRef.current.dx = 0)}
+                onPointerLeave={() => (joystickRef.current.dx = 0)}
+                onPointerCancel={() => (joystickRef.current.dx = 0)}
+                className="flex h-11 w-11 items-center justify-center rounded-lg bg-white/10 text-xs font-bold text-white active:bg-rose-600 touch-none"
+              >
+                ▶
               </button>
             </div>
+
+            <div className="flex flex-col gap-1.5" dir="rtl">
+              <button
+                type="button"
+                onClick={() => (flashlightToggleRequestedRef.current = true)}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold ${
+                  flashlightOn
+                    ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                    : 'border-white/15 bg-white/5 text-slate-300'
+                }`}
+              >
+                <Flashlight className="h-3.5 w-3.5" />
+                <span>كشاف</span>
+              </button>
+
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => (interactRequestedRef.current = true)}
+                  className="inline-flex h-10 items-center gap-1 rounded-lg bg-rose-600 px-3 text-xs font-bold text-white active:bg-rose-500"
+                >
+                  <DoorOpen className="h-3.5 w-3.5" />
+                  <span>تفاعل</span>
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={() => (touchSprintRef.current = true)}
+                  onPointerUp={() => (touchSprintRef.current = false)}
+                  onPointerLeave={() => (touchSprintRef.current = false)}
+                  onPointerCancel={() => (touchSprintRef.current = false)}
+                  className="inline-flex h-10 items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-3 text-xs font-bold text-white active:bg-amber-500 touch-none"
+                >
+                  <Footprints className="h-3.5 w-3.5" />
+                  <span>ركض</span>
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div
+            dir="rtl"
+            className="hidden rounded-xl border border-white/15 bg-[#090B10]/90 px-3.5 py-2 text-[11px] text-slate-300 md:block"
+          >
+            {pointerLocked
+              ? 'WASD للحركة · Shift للركض · C للانحناء · F للكشاف · E للاختباء/الفتح · Esc لتحرير المؤشر'
+              : 'اضغط وسط الشاشة للتحكم بالماوس بحرية (أو اسحب للتدوير)'}
+          </div>
+        )}
 
         {isOnline ? (
-          <div className="pointer-events-auto flex w-full max-w-sm flex-col gap-1.5 rounded-xl border border-white/15 bg-[#090B10]/90 p-2.5">
+          <div
+            dir="rtl"
+            className="pointer-events-auto flex w-full max-w-sm flex-col gap-1.5 rounded-xl border border-white/15 bg-[#090B10]/90 p-2.5"
+          >
             <div className="max-h-20 space-y-1 overflow-y-auto text-[11px]">
               {chatMessages.slice(-3).map((m) => (
                 <div key={m.id} className="truncate text-slate-200">
@@ -1812,11 +2142,14 @@ export function NightmareViewport3D({
             </form>
           </div>
         ) : (
-          <div className="hidden rounded-xl border border-white/15 bg-[#090B10]/90 px-3.5 py-2 text-[11px] text-slate-300 md:block">
-            {pointerLocked
-              ? 'WASD للحركة · Shift للركض · C للانحناء · F للكشاف · E للاختباء/الفتح · Esc لتحرير المؤشر'
-              : 'اضغط وسط الشاشة للتحكم بالماوس بحرية (أو اسحب للتدوير)'}
-          </div>
+          isTouchDevice && (
+            <div
+              dir="rtl"
+              className="pointer-events-auto rounded-xl border border-white/15 bg-[#090B10]/90 px-3 py-1.5 text-[11px] text-slate-300"
+            >
+              اسحب الشاشة بيدك لتحريك الكاميرا باللمس
+            </div>
+          )
         )}
       </div>
 

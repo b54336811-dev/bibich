@@ -157,13 +157,6 @@ class HorrorAudioEngine {
       window.clearInterval(this.dripInterval);
       this.dripInterval = null;
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // Ignore
-      }
-    }
     if (!this.ambientNodes) return;
     for (const o of this.ambientNodes.oscs) {
       try {
@@ -404,8 +397,8 @@ class HorrorAudioEngine {
   }
 
   /**
-   * Speaks Arabic demonic/horror voice lines + overlays Web Audio eerie vocal resonance.
-   * Returns the chosen line string so HUD/subtitles can display it cleanly.
+   * Plays atmospheric horror cue SFX (breath + deep growl) without spoken speech,
+   * and returns the Arabic text caption so trailer and HUD display it as text only.
    */
   playMonsterVoiceLine(
     category: MonsterVoiceCategory,
@@ -435,7 +428,7 @@ class HorrorAudioEngine {
       const isWhisper = category === 'whisper';
       const isCatch = category === 'catch' || category === 'trailer_catch';
 
-      // Atmospheric breathy formant wash
+      // Atmospheric breathy wind wash (non-verbal SFX)
       const src = ctx.createBufferSource();
       src.buffer = this.createNoiseBuffer(ctx, 2.2);
       const filter = ctx.createBiquadFilter();
@@ -456,7 +449,7 @@ class HorrorAudioEngine {
       src.start(now);
       src.stop(now + 2.15);
 
-      // Deep monstrous vocal growl under monster lines
+      // Deep sub-bass rumble (non-verbal SFX)
       if (!isWhisper) {
         const sub = ctx.createOscillator();
         const subG = ctx.createGain();
@@ -477,36 +470,6 @@ class HorrorAudioEngine {
         subG.connect(ctx.destination);
         sub.start(now);
         sub.stop(now + 1.8);
-      }
-    }
-
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window && !this.muted) {
-      try {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(phrase);
-        utter.lang = 'ar-SA';
-        const voices = window.speechSynthesis.getVoices();
-        const arVoice = voices.find((v) => /^ar/i.test(v.lang));
-        if (arVoice) utter.voice = arVoice;
-
-        utter.pitch =
-          category === 'whisper'
-            ? 0.72
-            : category === 'catch' || category === 'trailer_catch'
-            ? 0.16
-            : category === 'near'
-            ? 0.26
-            : 0.34;
-        utter.rate =
-          category === 'whisper'
-            ? 0.74
-            : category === 'catch' || category === 'trailer_catch'
-            ? 0.85
-            : 0.78;
-        utter.volume = category === 'distant' ? 0.76 : 1.0;
-        window.speechSynthesis.speak(utter);
-      } catch {
-        // Fallback synthesized demonic audio active
       }
     }
 

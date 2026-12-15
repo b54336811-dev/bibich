@@ -9,12 +9,14 @@ import {
   Copy,
   Globe,
   Heart,
+  Link2,
   Lock,
   MessageSquare,
   Mic,
   MicOff,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Send,
   Shirt,
@@ -23,6 +25,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import { gameAudio } from '../game/audio';
 import {
@@ -38,6 +41,7 @@ import {
   MultiplayerClient,
   type ChatMessage,
   type OnlinePlayer,
+  type PublicBunnyRoom,
   type RoomSnapshot,
   type ServerEvent,
 } from '../game/multiplayer';
@@ -45,8 +49,10 @@ import {
   drawCarrot,
   drawCartoonBunny,
   drawCheckpoint,
+  drawEmoteBadge,
   drawGoldCoin,
   drawMovingTrap,
+  drawOffscreenTeammateArrow,
   drawParticles,
   drawPlatform,
   drawPlayerNameTag,
@@ -57,11 +63,13 @@ import {
 } from '../game/renderer';
 import type { GameScreen, OutfitId, SaveProgress, WorldId } from '../game/types';
 import { VoiceChatManager } from '../game/voice';
+import { useSmartDeviceMode } from '../utils/deviceMode';
 
 interface BunnyWorldsGameProps {
   onClose: () => void;
   coverImage: string;
   standaloneMode?: boolean;
+  initialRoomCode?: string | null;
 }
 
 const CANVAS_W = 880;
@@ -73,7 +81,9 @@ export function BunnyWorldsGame({
   onClose,
   coverImage,
   standaloneMode = false,
+  initialRoomCode = null,
 }: BunnyWorldsGameProps) {
+  const { isTouchDevice } = useSmartDeviceMode();
   const [save, setSave] = useState<SaveProgress>(() => loadProgress());
   const [screen, setScreen] = useState<GameScreen>('MENU');
   const [selectedWorld, setSelectedWorld] = useState<WorldId>('forest');
@@ -88,12 +98,17 @@ export function BunnyWorldsGame({
 
   // Online Multiplayer State
   const [isOnlineMode, setIsOnlineMode] = useState<boolean>(false);
-  const [playerName, setPlayerName] = useState<string>('أرنب سريع');
-  const [joinCodeInput, setJoinCodeInput] = useState<string>('');
+  const [playerName, setPlayerName] = useState<string>(
+    () => `أرنب #${100 + Math.floor(Math.random() * 899)}`
+  );
+  const [joinCodeInput, setJoinCodeInput] = useState<string>(initialRoomCode ?? '');
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [roomState, setRoomState] = useState<RoomSnapshot | null>(null);
+  const [publicRooms, setPublicRooms] = useState<PublicBunnyRoom[]>([]);
+  const [isPublicRoom, setIsPublicRoom] = useState<boolean>(true);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [codeCopied, setCodeCopied] = useState<boolean>(false);
+  const [inviteCopied, setInviteCopied] = useState<boolean>(false);
   const [myOnlineRank, setMyOnlineRank] = useState<number | null>(null);
   const [micEnabled, setMicEnabled] = useState<boolean>(false);
   const [micError, setMicError] = useState<string | null>(null);
@@ -112,6 +127,9 @@ export function BunnyWorldsGame({
   const voiceManagerRef = useRef<VoiceChatManager | null>(null);
   const speakingRef = useRef<Record<string, boolean>>({});
   const speechBubblesRef = useRef<Map<string, { text: string; expiresAt: number }>>(new Map());
+  const emoteBubblesRef = useRef<
+    Map<string, { emote: string; startedAt: number; expiresAt: number }>
+  >(new Map());
   const remotePlayersRef = useRef<Map<string, OnlinePlayer & { renderX: number; renderY: number }>>(
     new Map()
   );
@@ -129,6 +147,10 @@ export function BunnyWorldsGame({
     () => OUTFITS.find((o) => o.id === save.selectedOutfit) ?? OUTFITS[0],
     [save.selectedOutfit]
   );
+  const activeOutfitRef = useRef(activeOutfit);
+  activeOutfitRef.current = activeOutfit;
+  const playerNameRef = useRef(playerName);
+  playerNameRef.current = playerName;
 
   // Persist save changes
   useEffect(() => {
@@ -237,6 +259,11 @@ export function BunnyWorldsGame({
       (ev: ServerEvent) => {
         if (ev.type === 'error') {
           setOnlineError(ev.message);
+          return;
+        }
+
+        if (ev.type === 'rooms:listed') {
+          setPublicRooms(ev.bunnyRooms ?? []);
           return;
         }
 
@@ -415,6 +442,16 @@ export function BunnyWorldsGame({
           return;
         }
 
+        if (ev.type === 'player:emoted') {
+          const nowTs = performance.now();
+          emoteBubblesRef.current.set(ev.playerId, {
+            emote: ev.emote,
+            startedAt: nowTs,
+            expiresAt: nowTs + 2100,
+          });
+          return;
+        }
+
         if (ev.type === 'chat:message') {
           speechBubblesRef.current.set(ev.playerId, {
             text: ev.text,
@@ -447,6 +484,28 @@ export function BunnyWorldsGame({
     mpClientRef.current = client;
     return client;
   }, [ensureVoiceManager, startStage]);
+
+  // Auto-join from URL invite link (?game=bunny&room=ABCD) or connect directory when entering lobby
+  useEffect(() => {
+    if (standaloneMode) return;
+    if (initialRoomCode && !roomState) {
+      setScreen('ONLINE_LOBBY');
+      const client = ensureMpClient();
+      client.connectAndJoin({
+        roomCode: initialRoomCode.toUpperCase(),
+        create: false,
+        name: playerNameRef.current.trim() || 'أرنب سريع',
+        outfit: activeOutfitRef.current.id,
+      });
+    }
+  }, [initialRoomCode, standaloneMode, ensureMpClient, roomState]);
+
+  useEffect(() => {
+    if (standaloneMode || screen !== 'ONLINE_LOBBY' || roomState) return;
+    const client = ensureMpClient();
+    client.connectLobbyDirectory();
+    client.send({ type: 'rooms:list' });
+  }, [screen, roomState, standaloneMode, ensureMpClient]);
 
   const handleLeaveOnlineRoom = () => {
     voiceManagerRef.current?.destroy();
@@ -497,6 +556,33 @@ export function BunnyWorldsGame({
     const client = ensureMpClient();
     client.connectAndJoin({
       create: true,
+      isPublic: isPublicRoom,
+      worldId: selectedWorld,
+      levelNumber: currentLevelNum,
+      name: playerName.trim() || 'أرنب سريع',
+      outfit: save.selectedOutfit,
+    });
+  };
+
+  const handleQuickMatch = () => {
+    setOnlineError(null);
+    const client = ensureMpClient();
+    client.connectAndJoin({
+      quickMatch: true,
+      isPublic: true,
+      worldId: selectedWorld,
+      levelNumber: currentLevelNum,
+      name: playerName.trim() || 'أرنب سريع',
+      outfit: save.selectedOutfit,
+    });
+  };
+
+  const handleJoinPublicRoom = (code: string) => {
+    setOnlineError(null);
+    const client = ensureMpClient();
+    client.connectAndJoin({
+      roomCode: code,
+      create: false,
       name: playerName.trim() || 'أرنب سريع',
       outfit: save.selectedOutfit,
     });
@@ -526,6 +612,18 @@ export function BunnyWorldsGame({
       window.setTimeout(() => setCodeCopied(false), 2000);
     } catch {
       setCodeCopied(false);
+    }
+  };
+
+  const handleCopyInviteLink = async () => {
+    if (!roomState) return;
+    try {
+      const inviteUrl = `${window.location.origin}/?game=bunny&room=${roomState.roomCode}`;
+      await navigator.clipboard.writeText(inviteUrl);
+      setInviteCopied(true);
+      window.setTimeout(() => setInviteCopied(false), 2400);
+    } catch {
+      setInviteCopied(false);
     }
   };
 
@@ -970,13 +1068,18 @@ export function BunnyWorldsGame({
       // Draw remote online players smoothly interpolated
       if (isOnlineRef.current) {
         for (const remote of remotePlayersRef.current.values()) {
-          remote.renderX += (remote.x - remote.renderX) * 0.32;
-          remote.renderY += (remote.y - remote.renderY) * 0.32;
+          if (Math.hypot(remote.x - remote.renderX, remote.y - remote.renderY) > 260) {
+            remote.renderX = remote.x;
+            remote.renderY = remote.y;
+          } else {
+            remote.renderX += (remote.x - remote.renderX) * 0.34;
+            remote.renderY += (remote.y - remote.renderY) * 0.34;
+          }
           const remoteOutfit =
             OUTFITS.find((o) => o.id === remote.outfit) ?? OUTFITS[0];
 
           ctx.save();
-          ctx.globalAlpha = 0.88;
+          ctx.globalAlpha = 0.92;
           drawCartoonBunny(
             ctx,
             remote.renderX,
@@ -1009,6 +1112,12 @@ export function BunnyWorldsGame({
             Boolean(speakingRef.current[remote.id]),
             activeRemoteChat
           );
+
+          const remoteEmote = emoteBubblesRef.current.get(remote.id);
+          if (remoteEmote && remoteEmote.expiresAt > now) {
+            const p01 = (now - remoteEmote.startedAt) / (remoteEmote.expiresAt - remoteEmote.startedAt);
+            drawEmoteBadge(ctx, remote.renderX, remote.renderY, BUNNY_W, remoteEmote.emote, p01);
+          }
         }
       }
 
@@ -1024,7 +1133,7 @@ export function BunnyWorldsGame({
         vy,
         onGround,
         walkPhase,
-        activeOutfit,
+        activeOutfitRef.current,
         hurtTimer,
         elapsedSec
       );
@@ -1040,16 +1149,40 @@ export function BunnyWorldsGame({
           x,
           y,
           BUNNY_W,
-          playerName.trim() || 'أنا',
+          playerNameRef.current.trim() || 'أنا',
           null,
           true,
           Boolean(myId && speakingRef.current[myId]),
           activeMyChat
         );
+
+        const myEmote = myId ? emoteBubblesRef.current.get(myId) : undefined;
+        if (myEmote && myEmote.expiresAt > now) {
+          const p01 = (now - myEmote.startedAt) / (myEmote.expiresAt - myEmote.startedAt);
+          drawEmoteBadge(ctx, x, y, BUNNY_W, myEmote.emote, p01);
+        }
       }
 
       drawParticles(ctx, particles);
       ctx.restore();
+
+      // Screen-edge teammate radar arrows when teammates are off-camera
+      if (isOnlineRef.current) {
+        for (const remote of remotePlayersRef.current.values()) {
+          const rOutfit = OUTFITS.find((o) => o.id === remote.outfit) ?? OUTFITS[0];
+          drawOffscreenTeammateArrow(
+            ctx,
+            camX,
+            CANVAS_W,
+            CANVAS_H,
+            remote.renderX,
+            remote.renderY,
+            remote.name,
+            rOutfit.accentColor,
+            remote.finishRank
+          );
+        }
+      }
 
       rafId = window.requestAnimationFrame(tick);
     };
@@ -1058,7 +1191,7 @@ export function BunnyWorldsGame({
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [screen, selectedWorld, currentLevelNum, activeOutfit, evaluateAchievements, playerName]);
+  }, [screen, selectedWorld, currentLevelNum, evaluateAchievements]);
 
   const handleUnlockOrSelectOutfit = (outfitId: OutfitId, costGold: number) => {
     if (save.unlockedOutfits.includes(outfitId)) {
@@ -1285,22 +1418,90 @@ export function BunnyWorldsGame({
 
             {!roomState ? (
               <div className="mt-6 space-y-6">
-                <div>
-                  <label
-                    htmlFor="online-player-name"
-                    className="block text-xs font-semibold text-slate-300"
+                <div className="flex flex-wrap items-end justify-between gap-4">
+                  <div className="flex-1 min-w-[220px]">
+                    <label
+                      htmlFor="online-player-name"
+                      className="block text-xs font-semibold text-slate-300"
+                    >
+                      اسمك في اللعبة
+                    </label>
+                    <input
+                      id="online-player-name"
+                      type="text"
+                      maxLength={16}
+                      value={playerName}
+                      onChange={(e) => setPlayerName(e.target.value)}
+                      placeholder="اكتب اسمك هنا"
+                      className="mt-2 w-full max-w-sm rounded-xl border border-white/15 bg-[#181D2F] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleQuickMatch}
+                    className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-emerald-400 px-5 py-2.5 font-display text-sm font-bold text-[#071A12] shadow-[0_4px_0_#047857] transition-transform hover:-translate-y-0.5 hover:bg-emerald-300"
                   >
-                    اسمك في اللعبة
-                  </label>
-                  <input
-                    id="online-player-name"
-                    type="text"
-                    maxLength={16}
-                    value={playerName}
-                    onChange={(e) => setPlayerName(e.target.value)}
-                    placeholder="اكتب اسمك هنا"
-                    className="mt-2 w-full max-w-sm rounded-xl border border-white/15 bg-[#181D2F] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
-                  />
+                    <Zap className="h-4 w-4 fill-current" />
+                    <span>دخول سريع مع لاعبين الآن</span>
+                  </button>
+                </div>
+
+                {/* Live Public Rooms Directory */}
+                <div className="rounded-2xl border border-white/10 bg-[#151A2A] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`h-2.5 w-2.5 rounded-full ${
+                          wsConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                        }`}
+                      />
+                      <h3 className="font-display text-sm font-bold text-white">
+                        الغرف العامة المفتوحة حالياً ({publicRooms.length})
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => mpClientRef.current?.send({ type: 'rooms:list' })}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#1D2439] px-2.5 py-1 text-xs text-slate-300 hover:text-white"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>تحديث</span>
+                    </button>
+                  </div>
+
+                  {publicRooms.length === 0 ? (
+                    <p className="mt-3 text-xs text-slate-400">
+                      لا توجد غرف مفتوحة في هذه اللحظة — اضغط «دخول سريع» أو «إنشاء غرفة» وستظهر غرفتك هنا فوراً لباقي اللاعبين!
+                    </p>
+                  ) : (
+                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {publicRooms.map((r) => (
+                        <div
+                          key={r.code}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#1B2236] px-3.5 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 text-xs font-bold text-white">
+                              <span className="truncate">{r.hostName}</span>
+                              <span className="font-mono text-amber-300">#{r.code}</span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-slate-400">
+                              {getWorldConfig(r.worldId).nameAr} · مرحلة {r.levelNumber} · {r.playerCount}/{r.maxPlayers} ·{' '}
+                              {r.status === 'RACING' ? 'سباق جارٍ' : 'في الانتظار'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleJoinPublicRoom(r.code)}
+                            className="shrink-0 rounded-lg bg-cyan-400 px-3 py-1.5 text-xs font-bold text-[#071520] hover:bg-cyan-300"
+                          >
+                            انضمام
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -1311,8 +1512,17 @@ export function BunnyWorldsGame({
                         إنشاء غرفة جديدة برمز
                       </h3>
                       <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                        تنشئ غرفة خاصة ويعطيك الخادم رمزاً من 4 أحرف لتعطيه لأصدقائك للانضمام إليك.
+                        تنشئ غرفة ويعطيك الخادم رمزاً ورابط دعوة مباشراً لمشاركته مع أصدقائك.
                       </p>
+                      <label className="mt-3 inline-flex cursor-pointer items-center gap-2 text-xs text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={isPublicRoom}
+                          onChange={(e) => setIsPublicRoom(e.target.checked)}
+                          className="h-4 w-4 accent-cyan-400"
+                        />
+                        <span>عرض الغرفة في قائمة الغرف العامة ليتمكن الآخرون من الانضمام</span>
+                      </label>
                     </div>
                     <button
                       type="button"
@@ -1356,7 +1566,7 @@ export function BunnyWorldsGame({
               </div>
             ) : (
               <div className="mt-6 space-y-6">
-                {/* Active Room Header & Copyable Code */}
+                {/* Active Room Header & Copyable Code + Direct Invite Link */}
                 <div className="flex flex-col items-center justify-between gap-4 rounded-2xl border border-cyan-400/35 bg-[#161E31] p-5 sm:flex-row">
                   <div>
                     <div className="flex items-center gap-2 text-xs text-cyan-300">
@@ -1375,23 +1585,42 @@ export function BunnyWorldsGame({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyRoomCode()}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/15 bg-[#1D253C] px-4 py-2 text-xs font-bold text-white hover:bg-[#27314F]"
-                  >
-                    {codeCopied ? (
-                      <>
-                        <Check className="h-4 w-4 text-emerald-400" />
-                        <span>تم نسخ الرمز</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-4 w-4 text-cyan-300" />
-                        <span>نسخ رمز الغرفة</span>
-                      </>
-                    )}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyRoomCode()}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-[#1D253C] px-4 py-2 text-xs font-bold text-white hover:bg-[#27314F]"
+                    >
+                      {codeCopied ? (
+                        <>
+                          <Check className="h-4 w-4 text-emerald-400" />
+                          <span>تم نسخ الرمز</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-4 w-4 text-cyan-300" />
+                          <span>نسخ الرمز</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyInviteLink()}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-[#071520] hover:bg-cyan-300"
+                    >
+                      {inviteCopied ? (
+                        <>
+                          <Check className="h-4 w-4" />
+                          <span>نُسخ رابط الدعوة</span>
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="h-4 w-4" />
+                          <span>نسخ رابط الدعوة للأصدقاء</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {micError && (
@@ -1870,18 +2099,51 @@ export function BunnyWorldsGame({
               </div>
             </div>
 
-            {/* Online Live Player Strip */}
+            {/* Online Live Player Strip + Emotes */}
             {isOnlineMode && roomState && (
-              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-cyan-500/20 bg-[#101524] px-4 py-2 text-xs text-slate-300">
-                <span className="font-semibold text-cyan-300 whitespace-nowrap">
-                  المتسابقون:
-                </span>
-                {roomState.players.map((p) => (
-                  <span key={p.id} className="whitespace-nowrap tabular-nums">
-                    {p.name}: {p.carrots + p.gold}
-                    {p.finishRank ? ` (#${p.finishRank})` : ''}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/20 bg-[#101524] px-4 py-2 text-xs text-slate-300">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-cyan-300 whitespace-nowrap">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        wsConnected ? 'bg-emerald-400' : 'bg-rose-400'
+                      }`}
+                    />
+                    <span>المتسابقون ({roomState.players.length}):</span>
                   </span>
-                ))}
+                  {roomState.players.map((p) => (
+                    <span
+                      key={p.id}
+                      className={`whitespace-nowrap tabular-nums rounded-md px-2 py-0.5 ${
+                        p.id === roomState.selfId ? 'bg-amber-400/15 text-amber-200 font-bold' : ''
+                      }`}
+                    >
+                      {p.name}: {p.carrots + p.gold}
+                      {p.finishRank ? ` (#${p.finishRank})` : ''}
+                    </span>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1">
+                  {[
+                    { id: 'wave', icon: '👋', label: 'تحية' },
+                    { id: 'carrot', icon: '🥕', label: 'جزر' },
+                    { id: 'fast', icon: '⚡', label: 'سريع' },
+                    { id: 'trophy', icon: '🏆', label: 'الفوز' },
+                  ].map((em) => (
+                    <button
+                      key={em.id}
+                      type="button"
+                      title={em.label}
+                      aria-label={em.label}
+                      onClick={() =>
+                        mpClientRef.current?.send({ type: 'player:emote', emote: em.id })
+                      }
+                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-[#182036] text-sm hover:bg-[#232F4F] active:scale-90"
+                    >
+                      {em.icon}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -2046,76 +2308,81 @@ export function BunnyWorldsGame({
               )}
             </div>
 
-            {/* Dedicated On-Screen Touch & Mouse Controls (Right, Left, Jump) */}
-            <div className="flex items-center justify-between gap-4 rounded-xl border border-white/10 bg-[#121624] px-4 py-3 select-none">
-              <div className="flex items-center gap-3" dir="ltr">
-                <button
-                  type="button"
-                  aria-label="تحرك لليسار"
-                  onPointerDown={() => {
-                    inputRef.current.left = true;
-                  }}
-                  onPointerUp={() => {
-                    inputRef.current.left = false;
-                  }}
-                  onPointerLeave={() => {
-                    inputRef.current.left = false;
-                  }}
-                  onPointerCancel={() => {
-                    inputRef.current.left = false;
-                  }}
-                  className="flex h-14 w-16 items-center justify-center rounded-xl border border-white/15 bg-[#1B2236] text-white active:scale-95 active:bg-amber-400 active:text-[#141023] touch-none"
-                >
-                  <ArrowLeft className="h-6 w-6" />
-                </button>
+            {/* Smart Device Controls: Touch Arrows on Left + Jump on Right for Mobile; Clean Keyboard Hint on Desktop */}
+            {isTouchDevice ? (
+              <div
+                dir="ltr"
+                className="flex items-center justify-between gap-4 rounded-xl border border-white/10 bg-[#121624] px-4 py-3 select-none"
+              >
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    aria-label="تحرك لليسار"
+                    onPointerDown={() => {
+                      inputRef.current.left = true;
+                    }}
+                    onPointerUp={() => {
+                      inputRef.current.left = false;
+                    }}
+                    onPointerLeave={() => {
+                      inputRef.current.left = false;
+                    }}
+                    onPointerCancel={() => {
+                      inputRef.current.left = false;
+                    }}
+                    className="flex h-14 w-16 items-center justify-center rounded-xl border border-white/15 bg-[#1B2236] text-white active:scale-95 active:bg-amber-400 active:text-[#141023] touch-none"
+                  >
+                    <ArrowLeft className="h-6 w-6" />
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label="تحرك لليمين"
+                    onPointerDown={() => {
+                      inputRef.current.right = true;
+                    }}
+                    onPointerUp={() => {
+                      inputRef.current.right = false;
+                    }}
+                    onPointerLeave={() => {
+                      inputRef.current.right = false;
+                    }}
+                    onPointerCancel={() => {
+                      inputRef.current.right = false;
+                    }}
+                    className="flex h-14 w-16 items-center justify-center rounded-xl border border-white/15 bg-[#1B2236] text-white active:scale-95 active:bg-amber-400 active:text-[#141023] touch-none"
+                  >
+                    <ArrowRight className="h-6 w-6" />
+                  </button>
+                </div>
 
                 <button
                   type="button"
-                  aria-label="تحرك لليمين"
+                  aria-label="قفز"
                   onPointerDown={() => {
-                    inputRef.current.right = true;
+                    inputRef.current.jumpPressed = true;
+                    inputRef.current.jumpHeld = true;
                   }}
                   onPointerUp={() => {
-                    inputRef.current.right = false;
+                    inputRef.current.jumpHeld = false;
                   }}
                   onPointerLeave={() => {
-                    inputRef.current.right = false;
+                    inputRef.current.jumpHeld = false;
                   }}
                   onPointerCancel={() => {
-                    inputRef.current.right = false;
+                    inputRef.current.jumpHeld = false;
                   }}
-                  className="flex h-14 w-16 items-center justify-center rounded-xl border border-white/15 bg-[#1B2236] text-white active:scale-95 active:bg-amber-400 active:text-[#141023] touch-none"
+                  className="flex h-14 min-w-[110px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 font-display text-base font-bold text-[#141023] shadow-[0_4px_0_#92400E] active:translate-y-0.5 active:bg-amber-300 touch-none"
                 >
-                  <ArrowRight className="h-6 w-6" />
+                  <ArrowUp className="h-5 w-5" />
+                  <span>قفز</span>
                 </button>
               </div>
-
-              <span className="hidden sm:inline text-xs text-slate-400">
-                التحكم: الأسهم أو A / D والمسافة للقفز، أو بالأزرار مباشرة
-              </span>
-
-              <button
-                type="button"
-                aria-label="قفز"
-                onPointerDown={() => {
-                  inputRef.current.jumpPressed = true;
-                  inputRef.current.jumpHeld = true;
-                }}
-                onPointerUp={() => {
-                  inputRef.current.jumpHeld = false;
-                }}
-                onPointerLeave={() => {
-                  inputRef.current.jumpHeld = false;
-                }}
-                onPointerCancel={() => {
-                  inputRef.current.jumpHeld = false;
-                }}
-                className="flex h-14 min-w-[110px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 font-display text-base font-bold text-[#141023] shadow-[0_4px_0_#92400E] active:translate-y-0.5 active:bg-amber-300 touch-none"
-              >
-                <ArrowUp className="h-5 w-5" />
-                <span>قفز</span>
-              </button>
-            </div>
+            ) : (
+              <div className="flex items-center justify-center rounded-xl border border-white/10 bg-[#121624]/80 px-4 py-2 text-xs text-slate-400">
+                التحكم بلوحة المفاتيح: الأسهم أو A / D للحركة · المسافة أو W للقفز
+              </div>
+            )}
 
             {/* In-Game Online Voice Error + Quick Text Chat */}
             {isOnlineMode && roomState && (

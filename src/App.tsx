@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
@@ -7,10 +7,12 @@ import {
   Maximize2,
   Play,
   Skull,
+  Users,
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { AnimatedDownloadButton } from './components/AnimatedDownloadButton';
+import { BibichIntro3D } from './components/BibichIntro3D';
 import { BunnyWorldsGame } from './components/BunnyWorldsGame';
 import { DecoratedPlayButton } from './components/DecoratedPlayButton';
 import { DownloadCenterModal } from './components/DownloadCenterModal';
@@ -59,6 +61,13 @@ const WORLD_HIGHLIGHTS: WorldHighlight[] = [
   },
 ];
 
+interface LiveHealthStats {
+  activeRooms: number;
+  bunnyRoomsCount: number;
+  horrorRoomsCount: number;
+  onlinePlayers: number;
+}
+
 export default function App() {
   const [imageError, setImageError] = useState(false);
   const [bunnyCoverError, setBunnyCoverError] = useState(false);
@@ -66,9 +75,68 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   const [siteCopied, setSiteCopied] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [bunnyGameOpen, setBunnyGameOpen] = useState(false);
-  const [nightmareOpen, setNightmareOpen] = useState(false);
+
+  const [initialBunnyRoom, setInitialBunnyRoom] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const game = params.get('game');
+    const room = params.get('room')?.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return game === 'bunny' && room ? room : null;
+  });
+  const [initialHorrorRoom, setInitialHorrorRoom] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const game = params.get('game');
+    const room = params.get('room')?.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return game === 'horror' && room ? room : null;
+  });
+
+  const [bunnyGameOpen, setBunnyGameOpen] = useState(() => Boolean(initialBunnyRoom));
+  const [nightmareOpen, setNightmareOpen] = useState(() => Boolean(initialHorrorRoom));
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
+  const [liveStats, setLiveStats] = useState<LiveHealthStats | null>(null);
+  const [introVisible, setIntroVisible] = useState<boolean>(() => {
+    if (initialBunnyRoom || initialHorrorRoom) return false;
+    try {
+      return window.sessionStorage.getItem('bibich_intro_seen') !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleCloseIntro = () => {
+    setIntroVisible(false);
+    try {
+      window.sessionStorage.setItem('bibich_intro_seen', '1');
+    } catch {
+      // Ignore storage restrictions
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchStats = async () => {
+      try {
+        const res = await fetch('/api/health');
+        if (!res.ok) return;
+        const data = (await res.json()) as Partial<LiveHealthStats>;
+        if (!cancelled && typeof data.onlinePlayers === 'number') {
+          setLiveStats({
+            activeRooms: data.activeRooms ?? 0,
+            bunnyRoomsCount: data.bunnyRoomsCount ?? 0,
+            horrorRoomsCount: data.horrorRoomsCount ?? 0,
+            onlinePlayers: data.onlinePlayers ?? 0,
+          });
+        }
+      } catch {
+        // Ignore transient network errors while polling live counts
+      }
+    };
+    void fetchStats();
+    const timer = window.setInterval(() => void fetchStats(), 12000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const handleCopyLink = async () => {
     try {
@@ -92,6 +160,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0B0D14] text-[#F4F5F8]">
+      {introVisible && <BibichIntro3D onFinish={handleCloseIntro} />}
+
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B0D14]/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-6 py-4">
@@ -351,9 +421,18 @@ export default function App() {
                   </div>
 
                   <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-4">
-                    <span className="text-xs text-slate-400">
-                      منظور الشخص الأول · صوتيات ومحادثة صوتية
-                    </span>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-xs text-slate-400">
+                        منظور الشخص الأول · صوتيات ومحادثة صوتية
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                        <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                        <Users className="h-3 w-3" />
+                        {liveStats && liveStats.horrorRoomsCount > 0
+                          ? `${liveStats.horrorRoomsCount} غرف رعب مفتوحة الآن`
+                          : 'أونلاين نشط · دخول سريع وغرف عامة'}
+                      </span>
+                    </div>
 
                     <button
                       type="button"
@@ -398,7 +477,7 @@ export default function App() {
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">50 مرحلة</span>
                       <span aria-hidden="true">·</span>
-                      <span>أونلاين بالرمز</span>
+                      <span>أونلاين ودخول سريع</span>
                     </div>
                     <h3 className="mt-2 font-display text-xl font-bold text-white">
                       لعبة الأرنب ومغامرة العوالم
@@ -409,9 +488,18 @@ export default function App() {
                   </div>
 
                   <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-4">
-                    <span className="text-xs text-slate-400">
-                      مناسبة للحاسوب والهاتف · أصوات وموسيقى
-                    </span>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-xs text-slate-400">
+                        مناسبة للحاسوب والهاتف · أصوات وموسيقى
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                        <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                        <Users className="h-3 w-3" />
+                        {liveStats && liveStats.bunnyRoomsCount > 0
+                          ? `${liveStats.bunnyRoomsCount} غرف أرنب مفتوحة · ${liveStats.onlinePlayers} متصلون`
+                          : 'أونلاين نشط · دخول سريع وغرف عامة'}
+                      </span>
+                    </div>
 
                     <button
                       type="button"
@@ -535,7 +623,14 @@ export default function App() {
       {bunnyGameOpen && (
         <BunnyWorldsGame
           coverImage={BUNNY_2D_COVER}
-          onClose={() => setBunnyGameOpen(false)}
+          initialRoomCode={initialBunnyRoom}
+          onClose={() => {
+            setBunnyGameOpen(false);
+            setInitialBunnyRoom(null);
+            if (window.location.search) {
+              window.history.replaceState(null, '', window.location.pathname);
+            }
+          }}
         />
       )}
 
@@ -543,7 +638,14 @@ export default function App() {
       {nightmareOpen && (
         <NightmareModeGame
           coverImage={NIGHTMARE_COVER}
-          onClose={() => setNightmareOpen(false)}
+          initialRoomCode={initialHorrorRoom}
+          onClose={() => {
+            setNightmareOpen(false);
+            setInitialHorrorRoom(null);
+            if (window.location.search) {
+              window.history.replaceState(null, '', window.location.pathname);
+            }
+          }}
         />
       )}
 

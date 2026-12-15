@@ -5,10 +5,12 @@ import {
   Film,
   Flame,
   Globe,
+  Link2,
   MessageSquare,
   Mic,
   MicOff,
   Play,
+  RefreshCw,
   RotateCcw,
   Send,
   Skull,
@@ -18,9 +20,11 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import { VoiceChatManager } from '../game/voice';
 import { horrorAudio } from '../horror/audio';
+import { MONSTER_INITIAL_SPAWN } from '../horror/hospitalMap';
 import { HorrorMultiplayerClient } from '../horror/multiplayer';
 import {
   getHorrorModeConfig,
@@ -33,6 +37,7 @@ import {
   type HorrorRoomSnapshot,
   type HorrorServerEvent,
   type MonsterAIState,
+  type PublicHorrorRoom,
 } from '../horror/types';
 import { NightmareTrailer3D } from './NightmareTrailer3D';
 import { NightmareViewport3D } from './NightmareViewport3D';
@@ -40,21 +45,31 @@ import { NightmareViewport3D } from './NightmareViewport3D';
 interface NightmareModeGameProps {
   onClose: () => void;
   coverImage: string;
+  initialRoomCode?: string | null;
 }
 
-export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProps) {
-  const [phase, setPhase] = useState<HorrorPhase>('TRAILER');
+export function NightmareModeGame({
+  onClose,
+  coverImage,
+  initialRoomCode = null,
+}: NightmareModeGameProps) {
+  const [phase, setPhase] = useState<HorrorPhase>(() => (initialRoomCode ? 'LOBBY' : 'TRAILER'));
   const [difficulty, setDifficulty] = useState<HorrorDifficulty>('normal');
   const [muted, setMuted] = useState(false);
 
   // Online Multiplayer & Voice Chat state
   const [isOnline, setIsOnline] = useState(false);
-  const [playerName, setPlayerName] = useState('الناجي الأول');
-  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [playerName, setPlayerName] = useState(
+    () => `ناجي #${100 + Math.floor(Math.random() * 899)}`
+  );
+  const [joinCodeInput, setJoinCodeInput] = useState(initialRoomCode ?? '');
   const [wsConnected, setWsConnected] = useState(false);
   const [roomState, setRoomState] = useState<HorrorRoomSnapshot | null>(null);
+  const [publicRooms, setPublicRooms] = useState<PublicHorrorRoom[]>([]);
+  const [isPublicRoom, setIsPublicRoom] = useState(true);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
+  const [inviteCopied, setInviteCopied] = useState(false);
   const [micEnabled, setMicEnabled] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
   const [speakingSet, setSpeakingSet] = useState<Record<string, boolean>>({});
@@ -67,6 +82,8 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
   const selfIdRef = useRef<string | null>(null);
   const phaseRef = useRef<HorrorPhase>(phase);
   phaseRef.current = phase;
+  const playerNameRef = useRef(playerName);
+  playerNameRef.current = playerName;
 
   const remotePlayersRef = useRef<
     Map<string, HorrorOnlinePlayer & { renderX: number; renderY: number; renderZ: number }>
@@ -79,9 +96,9 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
     aiState: MonsterAIState;
     updatedAt: number;
   }>({
-    x: -18,
-    y: 0,
-    z: -16,
+    x: MONSTER_INITIAL_SPAWN.x,
+    y: MONSTER_INITIAL_SPAWN.y,
+    z: MONSTER_INITIAL_SPAWN.z,
     yaw: 0,
     aiState: 'PATROL',
     updatedAt: 0,
@@ -103,6 +120,10 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
 
   const speakingRef = useRef<Record<string, boolean>>({});
   const speechBubblesRef = useRef<Map<string, { text: string; expiresAt: number }>>(new Map());
+  const remoteAlertRef = useRef<{ text: string; seq: number }>({ text: '', seq: 0 });
+  const pushRemoteAlert = useCallback((text: string) => {
+    remoteAlertRef.current = { text, seq: remoteAlertRef.current.seq + 1 };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -148,9 +169,9 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
       exitTimerEnd: null,
     };
     remoteMonsterRef.current = {
-      x: -18,
-      y: 0,
-      z: -16,
+      x: MONSTER_INITIAL_SPAWN.x,
+      y: MONSTER_INITIAL_SPAWN.y,
+      z: MONSTER_INITIAL_SPAWN.z,
       yaw: 0,
       aiState: 'PATROL',
       updatedAt: 0,
@@ -163,6 +184,11 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
       (ev: HorrorServerEvent) => {
         if (ev.type === 'error') {
           setOnlineError(ev.message);
+          return;
+        }
+
+        if (ev.type === 'rooms:listed') {
+          setPublicRooms(ev.horrorRooms ?? []);
           return;
         }
 
@@ -282,29 +308,59 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
 
         if (ev.type === 'horror:picked_up') {
           sharedCollectedRef.current.add(ev.itemId);
+          if (ev.playerId !== selfIdRef.current) {
+            pushRemoteAlert(`${ev.playerName} التقط عنصراً مهماً!`);
+          }
           return;
         }
 
         if (ev.type === 'horror:door_unlocked') {
           sharedUnlockedDoorsRef.current.add(ev.doorId);
           horrorAudio.playDoorSlam();
+          if (ev.playerName) {
+            pushRemoteAlert(`قام ${ev.playerName} بفتح باب جديد!`);
+          }
           return;
         }
 
         if (ev.type === 'horror:generator_started') {
           sharedProgressRef.current.generatorOn = true;
           horrorAudio.playGeneratorStart();
+          pushRemoteAlert(`شغّل ${ev.playerName} المولد الكهربائي — الحذر من الوحش!`);
           return;
         }
 
         if (ev.type === 'horror:lab_opened') {
           sharedProgressRef.current.labOpened = true;
+          pushRemoteAlert(`فتح ${ev.playerName} المختبر السري!`);
           return;
         }
 
         if (ev.type === 'horror:exit_started') {
           sharedProgressRef.current.exitActivated = true;
           sharedProgressRef.current.exitTimerEnd = ev.timerEnd;
+          pushRemoteAlert('تم تفعيل بوابة الخروج النهائية — اركض للنجاة!');
+          return;
+        }
+
+        if (ev.type === 'horror:player_downed') {
+          const remote = remotePlayersRef.current.get(ev.playerId);
+          if (remote) {
+            remote.alive = false;
+            remote.hiding = false;
+            remote.flashlightOn = false;
+          }
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === ev.playerId ? { ...p, alive: false } : p
+                  ),
+                }
+              : prev
+          );
+          pushRemoteAlert(`سقط ${ev.playerName} أمام الوحش! باقي الناجين واصلوا الهروب!`);
           return;
         }
 
@@ -361,7 +417,27 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
     );
     mpRef.current = client;
     return client;
-  }, [ensureVoice]);
+  }, [ensureVoice, pushRemoteAlert]);
+
+  useEffect(() => {
+    if (initialRoomCode && !roomState) {
+      setPhase('LOBBY');
+      const client = ensureMp();
+      client.connectAndJoin({
+        type: 'horror:join',
+        create: false,
+        roomCode: initialRoomCode.toUpperCase(),
+        name: playerNameRef.current.trim() || 'ناجٍ',
+      });
+    }
+  }, [initialRoomCode, ensureMp, roomState]);
+
+  useEffect(() => {
+    if (phase !== 'LOBBY' || roomState) return;
+    const client = ensureMp();
+    client.connectLobbyDirectory();
+    client.send({ type: 'rooms:list' });
+  }, [phase, roomState, ensureMp]);
 
   const handleToggleMic = async () => {
     setMicError(null);
@@ -404,7 +480,32 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
     client.connectAndJoin({
       type: 'horror:join',
       create: true,
+      isPublic: isPublicRoom,
+      difficulty,
       name: playerName.trim() || 'الناجي الأول',
+    });
+  };
+
+  const handleQuickMatch = () => {
+    setOnlineError(null);
+    const client = ensureMp();
+    client.connectAndJoin({
+      type: 'horror:join',
+      quickMatch: true,
+      isPublic: true,
+      difficulty,
+      name: playerName.trim() || 'ناجٍ',
+    });
+  };
+
+  const handleJoinPublicRoom = (code: string) => {
+    setOnlineError(null);
+    const client = ensureMp();
+    client.connectAndJoin({
+      type: 'horror:join',
+      create: false,
+      roomCode: code,
+      name: playerName.trim() || 'ناجٍ',
     });
   };
 
@@ -432,6 +533,18 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
       window.setTimeout(() => setCodeCopied(false), 2000);
     } catch {
       setCodeCopied(false);
+    }
+  };
+
+  const handleCopyInviteLink = async () => {
+    if (!roomState) return;
+    try {
+      const inviteUrl = `${window.location.origin}/?game=horror&room=${roomState.roomCode}`;
+      await navigator.clipboard.writeText(inviteUrl);
+      setInviteCopied(true);
+      window.setTimeout(() => setInviteCopied(false), 2400);
+    } catch {
+      setInviteCopied(false);
     }
   };
 
@@ -639,6 +752,77 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
 
                     <button
                       type="button"
+                      onClick={handleQuickMatch}
+                      className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 py-2.5 font-display text-sm font-bold text-[#071A12] shadow-[0_4px_0_#047857] hover:bg-emerald-300"
+                    >
+                      <Zap className="h-4 w-4 fill-current" />
+                      <span>دخول سريع لغرفة مفتوحة الآن</span>
+                    </button>
+
+                    {/* Live Public Horror Rooms List */}
+                    <div className="rounded-xl border border-white/10 bg-[#121622] p-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              wsConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                            }`}
+                          />
+                          <span>غرف الرعب المفتوحة ({publicRooms.length})</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => mpRef.current?.send({ type: 'rooms:list' })}
+                          className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-[#1A2033] px-2 py-0.5 text-[11px] text-slate-300 hover:text-white"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>تحديث</span>
+                        </button>
+                      </div>
+                      {publicRooms.length === 0 ? (
+                        <p className="mt-2 text-[11px] text-slate-400">
+                          لا توجد غرف مفتوحة حالياً — اضغط «دخول سريع» أو «إنشاء غرفة» وستظهر هنا فوراً.
+                        </p>
+                      ) : (
+                        <div className="mt-2 space-y-1.5 max-h-36 overflow-y-auto">
+                          {publicRooms.map((r) => (
+                            <div
+                              key={r.code}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#191F30] px-2.5 py-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-bold text-white truncate">{r.hostName}</span>{' '}
+                                <span className="font-mono text-amber-300">#{r.code}</span>
+                                <p className="text-[11px] text-slate-400">
+                                  {getHorrorModeConfig(r.difficulty).nameAr} · {r.playerCount}/{r.maxPlayers} ·{' '}
+                                  {r.status === 'PLAYING' ? 'مهمة جارية' : 'انتظار'}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleJoinPublicRoom(r.code)}
+                                className="shrink-0 rounded-lg bg-cyan-400 px-2.5 py-1 text-[11px] font-bold text-[#071520] hover:bg-cyan-300"
+                              >
+                                دخول
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={isPublicRoom}
+                        onChange={(e) => setIsPublicRoom(e.target.checked)}
+                        className="h-4 w-4 accent-cyan-400"
+                      />
+                      <span>جعل الغرفة عامة ليراها اللاعبون الآخرون</span>
+                    </label>
+
+                    <button
+                      type="button"
                       onClick={handleCreateRoom}
                       className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-cyan-400 px-4 py-2.5 font-display text-sm font-bold text-[#071520] hover:bg-cyan-300"
                     >
@@ -691,23 +875,42 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
                     </div>
 
                     <div className="flex flex-col gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyCode()}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#161E31] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1E2842]"
-                      >
-                        {codeCopied ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-emerald-400" />
-                            <span>نُسخ</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5 text-cyan-300" />
-                            <span>نسخ الرمز</span>
-                          </>
-                        )}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCode()}
+                          className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#161E31] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-[#1E2842]"
+                        >
+                          {codeCopied ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                              <span>نُسخ</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5 text-cyan-300" />
+                              <span>نسخ الرمز</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyInviteLink()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-cyan-400 px-2.5 py-1.5 text-xs font-bold text-[#071520] hover:bg-cyan-300"
+                        >
+                          {inviteCopied ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" />
+                              <span>نُسخ الرابط</span>
+                            </>
+                          ) : (
+                            <>
+                              <Link2 className="h-3.5 w-3.5" />
+                              <span>نسخ الرابط</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                       <button
                         type="button"
                         onClick={handleLeaveOnline}
@@ -833,6 +1036,7 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
         <NightmareViewport3D
           difficulty={difficulty}
           isOnline={isOnline}
+          wsConnected={wsConnected}
           isHost={!isOnline || isHost}
           selfId={selfIdRef.current}
           playerName={playerName}
@@ -843,6 +1047,7 @@ export function NightmareModeGame({ onClose, coverImage }: NightmareModeGameProp
           sharedCollectedRef={sharedCollectedRef}
           sharedUnlockedDoorsRef={sharedUnlockedDoorsRef}
           sharedProgressRef={sharedProgressRef}
+          remoteAlertRef={remoteAlertRef}
           speakingSet={speakingSet}
           chatMessages={chatMessages}
           speechBubblesRef={speechBubblesRef}

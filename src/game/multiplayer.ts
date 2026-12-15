@@ -17,6 +17,16 @@ export interface OnlinePlayer {
   finishRank: number | null;
 }
 
+export interface PublicBunnyRoom {
+  code: string;
+  hostName: string;
+  worldId: WorldId;
+  levelNumber: number;
+  status: 'LOBBY' | 'RACING';
+  playerCount: number;
+  maxPlayers: number;
+}
+
 export interface RoomSnapshot {
   selfId: string;
   roomCode: string;
@@ -24,6 +34,7 @@ export interface RoomSnapshot {
   worldId: WorldId;
   levelNumber: number;
   status: 'LOBBY' | 'RACING';
+  isPublic?: boolean;
   collectedIds: string[];
   players: OnlinePlayer[];
 }
@@ -37,6 +48,7 @@ export interface ChatMessage {
 }
 
 export type ServerEvent =
+  | { type: 'rooms:listed'; bunnyRooms: PublicBunnyRoom[]; horrorRooms: unknown[] }
   | ({ type: 'room:state' } & RoomSnapshot)
   | {
       type: 'room:started';
@@ -79,17 +91,23 @@ export type ServerEvent =
     }
   | { type: 'error'; message: string };
 
+export interface BunnyJoinPayload {
+  roomCode?: string;
+  create?: boolean;
+  quickMatch?: boolean;
+  isPublic?: boolean;
+  worldId?: WorldId;
+  levelNumber?: number;
+  name: string;
+  outfit: OutfitId;
+}
+
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
   private reconnectAttempts = 0;
   private intentionallyClosed = false;
-  private lastJoinPayload: {
-    roomCode?: string;
-    create?: boolean;
-    name: string;
-    outfit: OutfitId;
-  } | null = null;
+  private lastJoinPayload: BunnyJoinPayload | null = null;
 
   private onEvent: (ev: ServerEvent) => void;
   private onConnectionChange: (connected: boolean) => void;
@@ -102,12 +120,12 @@ export class MultiplayerClient {
     this.onConnectionChange = onConnectionChange;
   }
 
-  connectAndJoin(payload: {
-    roomCode?: string;
-    create?: boolean;
-    name: string;
-    outfit: OutfitId;
-  }) {
+  connectLobbyDirectory() {
+    this.intentionallyClosed = false;
+    this.openSocket();
+  }
+
+  connectAndJoin(payload: BunnyJoinPayload) {
     this.intentionallyClosed = false;
     this.lastJoinPayload = payload;
     this.openSocket();
@@ -115,8 +133,12 @@ export class MultiplayerClient {
 
   private openSocket() {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      if (this.ws.readyState === WebSocket.OPEN && this.lastJoinPayload) {
-        this.send({ type: 'room:join', ...this.lastJoinPayload });
+      if (this.ws.readyState === WebSocket.OPEN) {
+        if (this.lastJoinPayload) {
+          this.send({ type: 'room:join', ...this.lastJoinPayload });
+        } else {
+          this.send({ type: 'rooms:list' });
+        }
       }
       return;
     }
@@ -131,10 +153,11 @@ export class MultiplayerClient {
       this.onConnectionChange(true);
       if (this.lastJoinPayload) {
         this.send({ type: 'room:join', ...this.lastJoinPayload });
-        // After creating a room, future reconnects should rejoin by room code rather than creating a second room
-        if (this.lastJoinPayload.create) {
-          this.lastJoinPayload = { ...this.lastJoinPayload, create: false };
+        if (this.lastJoinPayload.create || this.lastJoinPayload.quickMatch) {
+          this.lastJoinPayload = { ...this.lastJoinPayload, create: false, quickMatch: false };
         }
+      } else {
+        this.send({ type: 'rooms:list' });
       }
     });
 
@@ -145,6 +168,7 @@ export class MultiplayerClient {
           this.lastJoinPayload = {
             ...this.lastJoinPayload,
             create: false,
+            quickMatch: false,
             roomCode: parsed.roomCode,
           };
         }
@@ -157,8 +181,8 @@ export class MultiplayerClient {
     ws.addEventListener('close', () => {
       this.onConnectionChange(false);
       this.ws = null;
-      if (!this.intentionallyClosed && this.reconnectAttempts < 5 && this.lastJoinPayload) {
-        const delay = Math.min(4000, 600 * Math.pow(1.6, this.reconnectAttempts));
+      if (!this.intentionallyClosed && this.reconnectAttempts < 6) {
+        const delay = Math.min(4000, 600 * Math.pow(1.5, this.reconnectAttempts));
         this.reconnectAttempts += 1;
         this.reconnectTimer = window.setTimeout(() => {
           this.openSocket();

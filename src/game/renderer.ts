@@ -658,3 +658,80 @@ export function drawPlayerNameTag(
 
   ctx.restore();
 }
+
+const EMOTE_MAP: Record<string, string> = {
+  wave: '👋',
+  carrot: '🥕',
+  trophy: '🏆',
+  fast: '⚡',
+};
+
+export function drawEmoteBadge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  emote: string,
+  progress01: number
+) {
+  const icon = EMOTE_MAP[emote] ?? '✨';
+  const cx = x + w / 2;
+  const floatY = y - 62 - progress01 * 18;
+  const alpha = progress01 < 0.75 ? 1 : Math.max(0, (1 - progress01) * 4);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, floatY, 15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '16px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(icon, cx, floatY + 1);
+  ctx.restore();
+}
+
+export function drawOffscreenTeammateArrow(
+  ctx: CanvasRenderingContext2D,
+  camX: number,
+  viewW: number,
+  viewH: number,
+  targetX: number,
+  targetY: number,
+  name: string,
+  accentColor: string,
+  finishRank: number | null
+) {
+  const screenX = targetX - camX;
+  if (screenX >= -18 && screenX <= viewW + 18) return;
+
+  const isRight = screenX > viewW + 18;
+  const distMeters = Math.max(1, Math.round(Math.abs(isRight ? screenX - viewW : -screenX) / 28));
+  const clampedY = Math.max(46, Math.min(viewH - 46, targetY));
+  const label = `${isRight ? '' : '◀ '}${name} (${distMeters}م)${finishRank ? ` #${finishRank}` : ''}${isRight ? ' ▶' : ''}`;
+
+  ctx.save();
+  ctx.font = 'bold 11px "IBM Plex Sans Arabic", system-ui, sans-serif';
+  const boxW = Math.min(170, Math.max(76, ctx.measureText(label).width + 20));
+  const boxH = 24;
+  const bx = isRight ? viewW - boxW - 10 : 10;
+  const by = clampedY - boxH / 2;
+
+  ctx.fillStyle = 'rgba(11, 13, 20, 0.9)';
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, boxW, boxH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, bx + boxW / 2, by + boxH / 2 + 0.5);
+  ctx.restore();
+}

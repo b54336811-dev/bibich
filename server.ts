@@ -52,6 +52,7 @@ interface RoomState {
   worldId: string;
   levelNumber: number;
   status: 'LOBBY' | 'RACING';
+  isPublic: boolean;
   players: Map<string, RoomPlayer>;
   collectedIds: Set<string>;
   finishOrder: string[];
@@ -76,6 +77,7 @@ interface HorrorRoomState {
   hostId: string;
   difficulty: string;
   status: 'LOBBY' | 'PLAYING';
+  isPublic: boolean;
   players: Map<string, HorrorOnlinePlayer>;
   collectedIds: Set<string>;
   unlockedDoors: Set<string>;
@@ -124,6 +126,46 @@ function clampFinite(val: unknown, min: number, max: number, fallback = 0): numb
   return Math.max(min, Math.min(max, val));
 }
 
+function getPublicRoomsPayload() {
+  const bunnyRooms = Array.from(rooms.values())
+    .filter((r) => r.isPublic && r.players.size > 0 && r.players.size < 16)
+    .map((r) => ({
+      code: r.code,
+      hostName: r.players.get(r.hostId)?.name ?? 'مضيف',
+      worldId: r.worldId,
+      levelNumber: r.levelNumber,
+      status: r.status,
+      playerCount: r.players.size,
+      maxPlayers: 16,
+    }));
+
+  const horrorRoomsList = Array.from(horrorRooms.values())
+    .filter((r) => r.isPublic && r.players.size > 0 && r.players.size < 4)
+    .map((r) => ({
+      code: r.code,
+      hostName: r.players.get(r.hostId)?.name ?? 'مضيف',
+      difficulty: r.difficulty,
+      status: r.status,
+      playerCount: r.players.size,
+      maxPlayers: 4,
+    }));
+
+  return {
+    type: 'rooms:listed',
+    bunnyRooms,
+    horrorRooms: horrorRoomsList,
+  };
+}
+
+function broadcastRoomsDirectory() {
+  const payload = JSON.stringify(getPublicRoomsPayload());
+  for (const [sock, meta] of metaBySocket.entries()) {
+    if (!meta.roomCode && sock.readyState === WebSocket.OPEN) {
+      sock.send(payload);
+    }
+  }
+}
+
 function serializeRoom(room: RoomState, selfId: string) {
   return {
     type: 'room:state',
@@ -133,6 +175,7 @@ function serializeRoom(room: RoomState, selfId: string) {
     worldId: room.worldId,
     levelNumber: room.levelNumber,
     status: room.status,
+    isPublic: room.isPublic,
     collectedIds: Array.from(room.collectedIds),
     players: Array.from(room.players.values()),
   };
@@ -146,6 +189,7 @@ function serializeHorrorRoom(room: HorrorRoomState, selfId: string) {
     hostId: room.hostId,
     difficulty: room.difficulty,
     status: room.status,
+    isPublic: room.isPublic,
     players: Array.from(room.players.values()),
     collectedIds: Array.from(room.collectedIds),
     unlockedDoors: Array.from(room.unlockedDoors),
@@ -190,6 +234,7 @@ function removePlayerFromCurrentRoom(ws: WebSocket) {
     hRoom.players.delete(meta.id);
     if (hRoom.players.size === 0) {
       horrorRooms.delete(hRoom.code);
+      broadcastRoomsDirectory();
       return;
     }
 
@@ -203,6 +248,7 @@ function removePlayerFromCurrentRoom(ws: WebSocket) {
       playerId: meta.id,
       hostId: hRoom.hostId,
     });
+    broadcastRoomsDirectory();
     return;
   }
 
@@ -214,6 +260,7 @@ function removePlayerFromCurrentRoom(ws: WebSocket) {
   room.players.delete(meta.id);
   if (room.players.size === 0) {
     rooms.delete(room.code);
+    broadcastRoomsDirectory();
     return;
   }
 
@@ -229,6 +276,7 @@ function removePlayerFromCurrentRoom(ws: WebSocket) {
     playerId: meta.id,
     hostId: room.hostId,
   });
+  broadcastRoomsDirectory();
 }
 
 async function startServer() {
@@ -240,10 +288,23 @@ async function startServer() {
     for (const room of rooms.values()) {
       onlinePlayers += room.players.size;
     }
+    for (const hRoom of horrorRooms.values()) {
+      onlinePlayers += hRoom.players.size;
+    }
     res.json({
       ok: true,
-      activeRooms: rooms.size,
+      activeRooms: rooms.size + horrorRooms.size,
+      bunnyRoomsCount: rooms.size,
+      horrorRoomsCount: horrorRooms.size,
       onlinePlayers,
+    });
+  });
+
+  app.get('/api/rooms', (_req, res) => {
+    const data = getPublicRoomsPayload();
+    res.json({
+      bunnyRooms: data.bunnyRooms,
+      horrorRooms: data.horrorRooms,
     });
   });
 
@@ -273,6 +334,7 @@ async function startServer() {
     const playerId = crypto.randomUUID();
     socketsById.set(playerId, ws);
     metaBySocket.set(ws, { id: playerId, roomKind: null, roomCode: null, isAlive: true, lastChatAt: 0 });
+    sendJson(ws, getPublicRoomsPayload());
 
     ws.on('pong', () => {
       const meta = metaBySocket.get(ws);
@@ -290,16 +352,41 @@ async function startServer() {
       const meta = metaBySocket.get(ws);
       if (!meta || typeof msg.type !== 'string') return;
 
+      if (msg.type === 'rooms:list') {
+        sendJson(ws, getPublicRoomsPayload());
+        return;
+      }
+
       if (msg.type === 'horror:join') {
         removePlayerFromCurrentRoom(ws);
 
-        const wantsCreate = msg.create === true;
+        let wantsCreate = msg.create === true;
+        const quickMatch = msg.quickMatch === true;
         const requestedCode = sanitizeRoomCode(msg.roomCode);
-        if (!wantsCreate && !requestedCode) {
-          sendJson(ws, { type: 'error', message: 'أدخل رمز الغرفة الصحيح المكون من 4 أحرف.' });
-          return;
+
+        let targetCode: string;
+        if (quickMatch) {
+          const openRoom =
+            Array.from(horrorRooms.values()).find(
+              (r) => r.isPublic && r.status === 'LOBBY' && r.players.size < 4
+            ) ??
+            Array.from(horrorRooms.values()).find(
+              (r) => r.isPublic && r.players.size < 4
+            );
+          if (openRoom) {
+            targetCode = openRoom.code;
+            wantsCreate = false;
+          } else {
+            targetCode = generateRoomCode();
+            wantsCreate = true;
+          }
+        } else {
+          if (!wantsCreate && !requestedCode) {
+            sendJson(ws, { type: 'error', message: 'أدخل رمز الغرفة الصحيح المكون من 4 أحرف.' });
+            return;
+          }
+          targetCode = wantsCreate ? generateRoomCode() : (requestedCode as string);
         }
-        const targetCode = wantsCreate ? generateRoomCode() : (requestedCode as string);
 
         let hRoom = horrorRooms.get(targetCode);
         if (!hRoom) {
@@ -307,11 +394,16 @@ async function startServer() {
             sendJson(ws, { type: 'error', message: 'لم يتم العثور على غرفة رعب بهذا الرمز.' });
             return;
           }
+          const initialDiff =
+            typeof msg.difficulty === 'string' && VALID_HORROR_MODES.has(msg.difficulty)
+              ? msg.difficulty
+              : 'normal';
           hRoom = {
             code: targetCode,
             hostId: playerId,
-            difficulty: 'normal',
+            difficulty: initialDiff,
             status: 'LOBBY',
+            isPublic: msg.isPublic !== false,
             players: new Map(),
             collectedIds: new Set(),
             unlockedDoors: new Set(),
@@ -349,17 +441,38 @@ async function startServer() {
 
         sendJson(ws, serializeHorrorRoom(hRoom, playerId));
         broadcastRoom(hRoom, { type: 'horror:player_joined', player: hPlayer }, playerId);
+        broadcastRoomsDirectory();
         return;
       }
 
       if (msg.type === 'room:join') {
         removePlayerFromCurrentRoom(ws);
 
-        const wantsCreate = msg.create === true;
+        let wantsCreate = msg.create === true;
+        const quickMatch = msg.quickMatch === true;
         const requestedCode = sanitizeRoomCode(msg.roomCode);
-        const targetCode = wantsCreate
-          ? generateRoomCode()
-          : requestedCode ?? 'PUBLIC';
+
+        let targetCode: string;
+        if (quickMatch) {
+          const openRoom =
+            Array.from(rooms.values()).find(
+              (r) => r.isPublic && r.status === 'LOBBY' && r.players.size < 16
+            ) ??
+            Array.from(rooms.values()).find(
+              (r) => r.isPublic && r.players.size < 16
+            );
+          if (openRoom) {
+            targetCode = openRoom.code;
+            wantsCreate = false;
+          } else {
+            targetCode = generateRoomCode();
+            wantsCreate = true;
+          }
+        } else {
+          targetCode = wantsCreate
+            ? generateRoomCode()
+            : requestedCode ?? 'PUBLIC';
+        }
 
         let room = rooms.get(targetCode);
         if (!room) {
@@ -370,12 +483,18 @@ async function startServer() {
             });
             return;
           }
+          const initialWorld =
+            typeof msg.worldId === 'string' && VALID_WORLDS.has(msg.worldId)
+              ? msg.worldId
+              : 'forest';
+          const initialLevel = Math.round(clampFinite(msg.levelNumber, 1, 10, 1));
           room = {
             code: targetCode,
             hostId: playerId,
-            worldId: 'forest',
-            levelNumber: 1,
+            worldId: initialWorld,
+            levelNumber: initialLevel,
             status: 'LOBBY',
+            isPublic: msg.isPublic !== false,
             players: new Map(),
             collectedIds: new Set(),
             finishOrder: [],
@@ -419,6 +538,7 @@ async function startServer() {
 
         sendJson(ws, serializeRoom(room, playerId));
         broadcastRoom(room, { type: 'player:joined', player }, playerId);
+        broadcastRoomsDirectory();
         return;
       }
 
@@ -492,6 +612,7 @@ async function startServer() {
               const targetSock = socketsById.get(p.id);
               if (targetSock) sendJson(targetSock, serializeHorrorRoom(hRoom, p.id));
             }
+            broadcastRoomsDirectory();
           }
           return;
         }
@@ -522,6 +643,7 @@ async function startServer() {
             difficulty: hRoom.difficulty,
             players: Array.from(hRoom.players.values()),
           });
+          broadcastRoomsDirectory();
           return;
         }
 
@@ -529,9 +651,13 @@ async function startServer() {
           if (hRoom.hostId !== meta.id) return;
           hRoom.status = 'LOBBY';
           for (const p of hRoom.players.values()) {
+            p.alive = true;
+            p.escaped = false;
+            p.hiding = false;
             const targetSock = socketsById.get(p.id);
             if (targetSock) sendJson(targetSock, serializeHorrorRoom(hRoom, p.id));
           }
+          broadcastRoomsDirectory();
           return;
         }
 
@@ -581,7 +707,11 @@ async function startServer() {
           if (typeof msg.doorId !== 'string' || msg.doorId.length > 40) return;
           if (hRoom.unlockedDoors.has(msg.doorId)) return;
           hRoom.unlockedDoors.add(msg.doorId);
-          broadcastRoom(hRoom, { type: 'horror:door_unlocked', doorId: msg.doorId });
+          broadcastRoom(hRoom, {
+            type: 'horror:door_unlocked',
+            doorId: msg.doorId,
+            playerName: hPlayer.name,
+          });
           return;
         }
 
@@ -613,6 +743,7 @@ async function startServer() {
           broadcastRoom(hRoom, {
             type: 'horror:exit_started',
             timerEnd: hRoom.exitTimerEnd,
+            playerName: hPlayer.name,
           });
           return;
         }
@@ -638,11 +769,31 @@ async function startServer() {
           return;
         }
 
+        if (msg.type === 'horror:player_down') {
+          hPlayer.alive = false;
+          hPlayer.hiding = false;
+          hPlayer.flashlightOn = false;
+          broadcastRoom(hRoom, {
+            type: 'horror:player_downed',
+            playerId: hPlayer.id,
+            playerName: hPlayer.name,
+          });
+
+          const anyAlive = Array.from(hRoom.players.values()).some((p) => p.alive);
+          if (!anyAlive) {
+            hRoom.status = 'LOBBY';
+            broadcastRoom(hRoom, { type: 'horror:ended', ending: 'gameover' });
+            broadcastRoomsDirectory();
+          }
+          return;
+        }
+
         if (msg.type === 'horror:end_game') {
           const ending =
             msg.ending === 'secret' || msg.ending === 'gameover' ? msg.ending : 'normal';
           hRoom.status = 'LOBBY';
           broadcastRoom(hRoom, { type: 'horror:ended', ending });
+          broadcastRoomsDirectory();
           return;
         }
 
@@ -669,6 +820,7 @@ async function startServer() {
             sendJson(targetSocket, serializeRoom(room, p.id));
           }
         }
+        broadcastRoomsDirectory();
         return;
       }
 
@@ -696,6 +848,7 @@ async function startServer() {
           levelNumber: room.levelNumber,
           players: Array.from(room.players.values()),
         });
+        broadcastRoomsDirectory();
         return;
       }
 
@@ -712,6 +865,7 @@ async function startServer() {
             sendJson(targetSocket, serializeRoom(room, p.id));
           }
         }
+        broadcastRoomsDirectory();
         return;
       }
 

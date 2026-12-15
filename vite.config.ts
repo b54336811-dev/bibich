@@ -148,6 +148,7 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
           globIgnores: ['**/bunny-worlds-standalone.html'],
+          navigateFallbackDenylist: [/^\/api/, /^\/ws/, /bunny-worlds-standalone\.html/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
