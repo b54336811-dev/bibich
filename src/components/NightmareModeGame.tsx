@@ -49,6 +49,7 @@ interface NightmareModeGameProps {
   initialRoomCode?: string | null;
   defaultPlayerName?: string;
   onActiveRoomChange?: (roomCode: string | null) => void;
+  onOpenFriendsInvite?: () => void;
 }
 
 export function NightmareModeGame({
@@ -57,6 +58,7 @@ export function NightmareModeGame({
   initialRoomCode = null,
   defaultPlayerName,
   onActiveRoomChange,
+  onOpenFriendsInvite,
 }: NightmareModeGameProps) {
   const [phase, setPhase] = useState<HorrorPhase>(() => (initialRoomCode ? 'LOBBY' : 'TRAILER'));
   const [difficulty, setDifficulty] = useState<HorrorDifficulty>('normal');
@@ -996,6 +998,16 @@ export function NightmareModeGame({
                             </>
                           )}
                         </button>
+                        {onOpenFriendsInvite && (
+                          <button
+                            type="button"
+                            onClick={onOpenFriendsInvite}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            <span>دعوة صديق</span>
+                          </button>
+                        )}
                       </div>
                       <button
                         type="button"

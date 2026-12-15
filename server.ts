@@ -6,6 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
+import {
+  registerSocialNetworkRoutes,
+  type ExtendedSocialStore,
+  type SocialUserRecord,
+} from './server/socialNetwork';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -1089,26 +1094,47 @@ function drainSessionQueue(session: ClientSession): unknown[] {
 // =========================================================================
 const DATA_DIR = path.resolve(__dirname, '.data');
 const SOCIAL_STORE_PATH = path.resolve(DATA_DIR, 'social-store.json');
-if (!SOCIAL_STORE_PATH.startsWith(DATA_DIR + path.sep)) {
+const SESSION_SECRET_PATH = path.resolve(DATA_DIR, 'session-secret');
+if (
+  !SOCIAL_STORE_PATH.startsWith(DATA_DIR + path.sep) ||
+  !SESSION_SECRET_PATH.startsWith(DATA_DIR + path.sep)
+) {
   throw new Error('Invalid store path resolution');
 }
 
-const SESSION_SIGNING_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+function loadOrCreateSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(SESSION_SECRET_PATH)) {
+      const existing = fs.readFileSync(SESSION_SECRET_PATH, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const fresh = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_PATH, fresh, { encoding: 'utf8', mode: 0o600 });
+    return fresh;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SIGNING_SECRET = loadOrCreateSessionSecret();
 
 const AVATAR_COLORS = ['#38bdf8', '#f59e0b', '#34d399', '#a78bfa', '#fb7185', '#22d3ee'];
 const USERNAME_REGEX = /^[a-zA-Z0-9._\-\u0600-\u06FF]{3,20}$/;
 
-interface StoredUser {
-  id: string;
-  username: string;
-  displayName: string;
-  passwordHash: string;
-  avatarColor: string;
-  createdAt: number;
+function normalizeUsernameInput(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .toLowerCase();
 }
+
+type StoredUser = SocialUserRecord;
 
 interface StoredFriendRequest {
   fromId: string;
@@ -1131,18 +1157,18 @@ interface StoredDirectMessage {
   readAt: number | null;
 }
 
-interface SocialStoreData {
-  users: StoredUser[];
-  friendRequests: StoredFriendRequest[];
-  friendships: Array<[string, string]>;
-  messages: StoredDirectMessage[];
-}
+type SocialStoreData = ExtendedSocialStore;
 
 const socialStore: SocialStoreData = {
   users: [],
   friendRequests: [],
   friendships: [],
   messages: [],
+  posts: [],
+  follows: [],
+  blocks: [],
+  notifications: [],
+  reports: [],
 };
 
 const userLastActiveAt = new Map<string, number>();
@@ -1160,6 +1186,14 @@ function loadSocialStore() {
       if (Array.isArray(parsed.friendRequests)) socialStore.friendRequests = parsed.friendRequests;
       if (Array.isArray(parsed.friendships)) socialStore.friendships = parsed.friendships;
       if (Array.isArray(parsed.messages)) socialStore.messages = parsed.messages;
+      if (Array.isArray(parsed.posts)) socialStore.posts = parsed.posts;
+      if (Array.isArray(parsed.follows)) socialStore.follows = parsed.follows;
+      if (Array.isArray(parsed.blocks)) socialStore.blocks = parsed.blocks;
+      if (Array.isArray(parsed.notifications)) socialStore.notifications = parsed.notifications;
+      if (Array.isArray(parsed.reports)) socialStore.reports = parsed.reports;
+      if (typeof parsed.adminPasscodeHash === 'string') {
+        socialStore.adminPasscodeHash = parsed.adminPasscodeHash;
+      }
     }
   } catch (err) {
     console.warn('Could not load social store:', err);
@@ -1256,6 +1290,55 @@ function extractBearerUser(req: Request): StoredUser | null {
   return verifyAuthToken(token);
 }
 
+function parseCookies(req: Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  if (!raw) return {};
+  const out: Record<string, string> = {};
+  for (const part of raw.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const k = part.slice(0, eqIdx).trim();
+    const v = part.slice(eqIdx + 1).trim();
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = req.headers['x-forwarded-proto'];
+  return req.secure || (typeof proto === 'string' && proto.split(',')[0].trim() === 'https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    `bibich_session=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${60 * 60 * 24 * 7}`,
+    secure ? 'SameSite=None; Secure' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    'bibich_session=',
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    secure ? 'SameSite=None; Secure' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
 function isUserOnline(userId: string): boolean {
   const last = userLastActiveAt.get(userId) ?? 0;
   return Date.now() - last < 45000;
@@ -1268,11 +1351,24 @@ function publicUserView(u: StoredUser) {
     displayName: u.displayName,
     avatarColor: u.avatarColor,
     online: isUserOnline(u.id),
+    bio: u.bio,
+    avatarUrl: u.avatarUrl,
+    coverUrl: u.coverUrl,
+    coverTheme: u.coverTheme,
+    verified: u.verified,
+    authProvider: u.authProvider,
+    banned: u.banned,
   };
 }
 
 function pairKey(a: string, b: string): [string, string] {
   return a < b ? [a, b] : [b, a];
+}
+
+function isBlockedBetween(a: string, b: string): boolean {
+  return socialStore.blocks.some(
+    ([x, y]) => (x === a && y === b) || (x === b && y === a)
+  );
 }
 
 function areFriends(a: string, b: string): boolean {
@@ -1303,11 +1399,16 @@ function pushSocialEvent(userId: string, event: Record<string, unknown>) {
 }
 
 function buildUserOverview(user: StoredUser) {
-  const friendIds = getFriendIds(user.id);
-  const friends = friendIds
+  const friendSet = new Set(getFriendIds(user.id));
+  const peerIds = new Set(friendSet);
+  for (const m of socialStore.messages) {
+    if (m.fromId === user.id && !isBlockedBetween(user.id, m.toId)) peerIds.add(m.toId);
+    if (m.toId === user.id && !isBlockedBetween(user.id, m.fromId)) peerIds.add(m.fromId);
+  }
+  const friends = Array.from(peerIds)
     .map((fid) => {
       const fu = socialStore.users.find((u) => u.id === fid);
-      if (!fu) return null;
+      if (!fu || fu.banned) return null;
       const thread = socialStore.messages.filter(
         (m) => (m.fromId === user.id && m.toId === fid) || (m.fromId === fid && m.toId === user.id)
       );
@@ -1348,18 +1449,19 @@ function buildUserOverview(user: StoredUser) {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '128kb' }));
 
   app.post('/api/auth/register', (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const rawUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const rawUsername = normalizeUsernameInput(body.username);
     const rawDisplay = typeof body.displayName === 'string' ? body.displayName.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
 
     if (!USERNAME_REGEX.test(rawUsername)) {
       res.status(400).json({
         ok: false,
-        error: 'اسم المستخدم يجب أن يكون 3–20 حرفاً (أحرف أو أرقام أو . _ - فقط بدون مسافات).',
+        error: 'اسم المستخدم يجب أن يكون 3–20 حرفاً (أحرف عربية أو إنجليزية أو أرقام أو . _ - فقط).',
       });
       return;
     }
@@ -1374,7 +1476,7 @@ async function startServer() {
     }
 
     if (socialStore.users.some((u) => u.username === rawUsername)) {
-      res.status(409).json({ ok: false, error: 'اسم المستخدم مستخدم بالفعل، اختر اسماً آخر.' });
+      res.status(409).json({ ok: false, error: 'اسم المستخدم مستخدم بالفعل، اختر اسماً آخر أو سجّل الدخول.' });
       return;
     }
 
@@ -1391,22 +1493,37 @@ async function startServer() {
     scheduleSaveSocialStore();
 
     const token = issueAuthToken(newUser.id);
+    setSessionCookie(req, res, token);
     res.status(201).json({ ok: true, token, ...buildUserOverview(newUser) });
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const rawUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const rawIdentifier = typeof body.username === 'string' ? body.username.trim() : '';
+    const rawUsername = normalizeUsernameInput(rawIdentifier);
+    const emailCandidate = rawIdentifier.toLowerCase();
+    const phoneCandidate = rawIdentifier.replace(/[\s\-()]/g, '');
+    const normalizedPhone = phoneCandidate.startsWith('+') ? phoneCandidate : `+${phoneCandidate}`;
     const password = typeof body.password === 'string' ? body.password : '';
 
-    const found = socialStore.users.find((u) => u.username === rawUsername);
+    const found = socialStore.users.find(
+      (u) =>
+        u.username === rawUsername ||
+        (emailCandidate && u.email?.toLowerCase() === emailCandidate) ||
+        (phoneCandidate.length >= 7 && (u.phone === phoneCandidate || u.phone === normalizedPhone))
+    );
     if (!found || !verifyPassword(password, found.passwordHash)) {
       res.status(401).json({ ok: false, error: 'اسم المستخدم أو كلمة المرور غير صحيحة.' });
+      return;
+    }
+    if (found.banned) {
+      res.status(403).json({ ok: false, error: 'تم تعليق هذا الحساب من قِبل الإدارة.' });
       return;
     }
 
     userLastActiveAt.set(found.id, Date.now());
     const token = issueAuthToken(found.id);
+    setSessionCookie(req, res, token);
     res.json({ ok: true, token, ...buildUserOverview(found) });
   });
 
@@ -1415,6 +1532,11 @@ async function startServer() {
     if (header && header.startsWith('Bearer ')) {
       const token = header.slice(7).trim();
       const parts = token.split('.');
+      if (parts[1]) revokedTokenSignatures.add(parts[1]);
+    }
+    const cookieTok = parseCookies(req).bibich_session;
+    if (cookieTok) {
+      const parts = cookieTok.split('.');
       if (parts[1]) revokedTokenSignatures.add(parts[1]);
     }
     const user = extractBearerUser(req);
@@ -1426,16 +1548,33 @@ async function startServer() {
         socialWaitersByUser.delete(user.id);
       }
     }
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
   app.get('/api/auth/me', (req: Request, res: Response) => {
-    const user = extractBearerUser(req);
+    let user = extractBearerUser(req);
+    let restoredToken: string | undefined;
+    if (!user) {
+      const cookieTok = parseCookies(req).bibich_session;
+      if (cookieTok) {
+        const fromCookie = verifyAuthToken(cookieTok);
+        if (fromCookie) {
+          user = fromCookie;
+          restoredToken = issueAuthToken(fromCookie.id);
+          setSessionCookie(req, res, restoredToken);
+        }
+      }
+    }
     if (!user) {
       res.status(401).json({ ok: false, error: 'unauthorized' });
       return;
     }
-    res.json({ ok: true, ...buildUserOverview(user) });
+    res.json({
+      ok: true,
+      ...(restoredToken ? { token: restoredToken } : {}),
+      ...buildUserOverview(user),
+    });
   });
 
   app.get('/api/users/search', (req: Request, res: Response) => {
@@ -1559,8 +1698,9 @@ async function startServer() {
       return;
     }
     const friendId = typeof req.query.friendId === 'string' ? req.query.friendId : '';
-    if (!friendId || !areFriends(user.id, friendId)) {
-      res.status(403).json({ ok: false, error: 'يجب أن تكونا صديقين لعرض المحادثة.' });
+    const targetUser = socialStore.users.find((u) => u.id === friendId);
+    if (!friendId || !targetUser || isBlockedBetween(user.id, friendId)) {
+      res.status(403).json({ ok: false, error: 'تعذر عرض هذه المحادثة.' });
       return;
     }
     let changed = false;
@@ -1584,15 +1724,20 @@ async function startServer() {
       res.status(401).json({ ok: false, error: 'unauthorized' });
       return;
     }
+    if (user.banned) {
+      res.status(403).json({ ok: false, error: 'حسابك معلّق.' });
+      return;
+    }
     const body = (req.body ?? {}) as {
       toUserId?: unknown;
       text?: unknown;
       invite?: { game?: unknown; roomCode?: unknown };
     };
     const toUserId = typeof body.toUserId === 'string' ? body.toUserId : '';
+    const targetUser = socialStore.users.find((u) => u.id === toUserId);
     const text = typeof body.text === 'string' ? body.text.trim().slice(0, 500) : '';
-    if (!toUserId || !areFriends(user.id, toUserId)) {
-      res.status(403).json({ ok: false, error: 'لا يمكنك إرسال رسالة إلا للأصدقاء.' });
+    if (!toUserId || !targetUser || toUserId === user.id || isBlockedBetween(user.id, toUserId)) {
+      res.status(403).json({ ok: false, error: 'تعذر إرسال الرسالة لهذا المستخدم.' });
       return;
     }
 
@@ -1626,6 +1771,15 @@ async function startServer() {
     if (socialStore.messages.length > 4000) {
       socialStore.messages.splice(0, socialStore.messages.length - 4000);
     }
+    socialStore.notifications.push({
+      id: crypto.randomUUID(),
+      userId: toUserId,
+      fromUserId: user.id,
+      type: 'dm',
+      text: `رسالة خاصة جديدة من ${user.displayName}`,
+      readAt: null,
+      createdAt: Date.now(),
+    });
     scheduleSaveSocialStore();
 
     pushSocialEvent(toUserId, { type: 'dm:new', message: msg, from: publicUserView(user) });
@@ -1665,7 +1819,7 @@ async function startServer() {
         if (idx >= 0) list.splice(idx, 1);
       }
       resolvePoll([]);
-    }, 15000);
+    }, 10000);
 
     req.on('close', () => {
       const list = socialWaitersByUser.get(user.id);
@@ -1803,6 +1957,42 @@ async function startServer() {
       }
     }
     res.json({ ok: true });
+  });
+
+  // Register BIBICH SOCIAL routes (uploads, media Range streaming, feeds, follows, notifications, OAuth, moderation)
+  registerSocialNetworkRoutes(app, {
+    dataDir: DATA_DIR,
+    sessionSecret: SESSION_SIGNING_SECRET,
+    store: socialStore,
+    avatarColors: AVATAR_COLORS,
+    usernameRegex: USERNAME_REGEX,
+    normalizeUsername: normalizeUsernameInput,
+    scheduleSave: scheduleSaveSocialStore,
+    hashPassword,
+    verifyPassword,
+    issueAuthToken,
+    extractBearerUser,
+    setSessionCookie,
+    parseCookies,
+    publicUserView,
+    buildUserOverview,
+    pushSocialEvent,
+    markUserActive: (userId: string) => userLastActiveAt.set(userId, Date.now()),
+    isBlockedBetween,
+  });
+
+  // Always return JSON for /api/* 404s and JSON parse/server errors so clients never receive HTML on API calls
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ ok: false, error: 'نقطة الاتصال غير موجودة.' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: (err?: unknown) => void) => {
+    if (req.path.startsWith('/api')) {
+      console.error('API Error:', err);
+      res.status(400).json({ ok: false, error: 'تعذر معالجة الطلب على السيرفر، تأكد من صحة البيانات.' });
+      return;
+    }
+    next(err);
   });
 
   if (!IS_PROD) {

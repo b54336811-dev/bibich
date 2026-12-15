@@ -6,6 +6,9 @@ import type { UserSearchResult } from '../social/types';
 export function TopFriendSearch() {
   const {
     user,
+    friends,
+    incomingRequests,
+    outgoingRequests,
     searchUsers,
     sendFriendRequest,
     respondFriendRequest,
@@ -39,12 +42,12 @@ export function TopFriendSearch() {
         setResults(list);
         setLoading(false);
       }
-    }, 180);
+    }, 150);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, open, user, searchUsers]);
+  }, [query, open, user, searchUsers, friends.length, incomingRequests.length, outgoingRequests.length]);
 
   const handleAction = async (item: UserSearchResult) => {
     if (item.relation === 'friend') {
@@ -57,6 +60,8 @@ export function TopFriendSearch() {
       setResults((prev) =>
         prev.map((r) => (r.id === item.id ? { ...r, relation: 'friend' } : r))
       );
+      setOpen(false);
+      openChatModal(item.id);
       return;
     }
     if (item.relation === 'none') {
@@ -126,7 +131,7 @@ export function TopFriendSearch() {
             <p className="p-4 text-center text-xs text-slate-400">
               {query.trim()
                 ? 'لا يوجد حساب بهذا الاسم — تأكد أن صديقك أنشأ حسابه أيضاً.'
-                : 'اكتب اسم صديقك للبحث وإرسال طلب صداقة.'}
+                : 'لا يوجد لاعبين آخرون مسجلون حالياً.'}
             </p>
           ) : (
             <div className="max-h-72 divide-y divide-white/10 overflow-y-auto">

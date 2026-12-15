@@ -9,6 +9,7 @@ import {
   MessageCircle,
   Play,
   Skull,
+  Sparkles,
   UserCheck,
   Users,
   X,
@@ -16,6 +17,8 @@ import {
 import { motion } from 'motion/react';
 import { AnimatedDownloadButton } from './components/AnimatedDownloadButton';
 import { BibichIntro3D } from './components/BibichIntro3D';
+import { BibichSocialHub } from './components/BibichSocialHub';
+import { BibichSocialIntro } from './components/BibichSocialIntro';
 import { BunnyWorldsGame } from './components/BunnyWorldsGame';
 import { DecoratedPlayButton } from './components/DecoratedPlayButton';
 import { DownloadCenterModal } from './components/DownloadCenterModal';
@@ -118,18 +121,38 @@ function AppContent() {
     return game === 'horror' && room ? room : null;
   });
 
+  const [initialSocialPostId] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('socialPost');
+  });
+  const [socialOpen, setSocialOpen] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return Boolean(params.get('socialPost'));
+  });
+  const [socialIntroVisible, setSocialIntroVisible] = useState(false);
+
   const [bunnyGameOpen, setBunnyGameOpen] = useState(() => Boolean(initialBunnyRoom));
   const [nightmareOpen, setNightmareOpen] = useState(() => Boolean(initialHorrorRoom));
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [liveStats, setLiveStats] = useState<LiveHealthStats | null>(null);
   const [introVisible, setIntroVisible] = useState<boolean>(() => {
-    if (initialBunnyRoom || initialHorrorRoom) return false;
+    if (initialBunnyRoom || initialHorrorRoom || initialSocialPostId) return false;
     try {
       return window.sessionStorage.getItem('bibich_intro_seen') !== '1';
     } catch {
       return true;
     }
   });
+
+  const handleOpenBibichSocial = useCallback(() => {
+    setSocialIntroVisible(true);
+  }, []);
+
+  const handleSocialIntroFinish = useCallback(() => {
+    setSocialIntroVisible(false);
+    setSocialOpen(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   const handleCloseIntro = () => {
     setIntroVisible(false);
@@ -188,6 +211,8 @@ function AppContent() {
   };
 
   const handleAcceptGameInvite = useCallback((game: 'bunny' | 'horror', roomCode: string) => {
+    setSocialOpen(false);
+    setSocialIntroVisible(false);
     if (game === 'bunny') {
       setNightmareOpen(false);
       setInitialHorrorRoom(null);
@@ -257,6 +282,15 @@ function AppContent() {
           </nav>
 
           <div className="order-2 flex items-center gap-2 shrink-0 lg:order-4">
+            <button
+              type="button"
+              onClick={handleOpenBibichSocial}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-violet-400/50 bg-gradient-to-l from-violet-600/85 to-blue-600/85 px-3 py-1.5 font-display text-xs font-black text-white shadow-[0_0_20px_rgba(139,92,246,0.35)] transition-transform hover:-translate-y-0.5 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-cyan-200" />
+              <span dir="ltr">BIBICH SOCIAL</span>
+            </button>
+
             <PWAInstallButton onOpenInstallModal={() => setDownloadModalOpen(true)} />
 
             <button
@@ -308,10 +342,18 @@ function AppContent() {
       </header>
 
       <main>
-        {/* Standalone Top Colorful Animated Download Spot */}
+        {/* Standalone Top Colorful Animated Download Spot + BIBICH SOCIAL Gateway */}
         <div className="border-b border-white/10 bg-[#0D101B] py-5">
-          <div className="mx-auto flex max-w-6xl justify-center px-6">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-4 px-6">
             <AnimatedDownloadButton onClick={() => setDownloadModalOpen(true)} />
+            <button
+              type="button"
+              onClick={handleOpenBibichSocial}
+              className="inline-flex min-h-[50px] items-center gap-2.5 rounded-2xl border border-violet-400/50 bg-gradient-to-l from-violet-600 via-indigo-600 to-blue-600 px-6 py-3 font-display text-sm font-black text-white shadow-[0_10px_30px_rgba(139,92,246,0.35)] transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-[0_14px_34px_rgba(59,130,246,0.45)]"
+            >
+              <Sparkles className="h-5 w-5 text-cyan-200" />
+              <span>دخول شبكة <span dir="ltr">BIBICH SOCIAL</span></span>
+            </button>
           </div>
         </div>
 
@@ -721,6 +763,7 @@ function AppContent() {
           initialRoomCode={initialBunnyRoom}
           defaultPlayerName={user?.displayName}
           onActiveRoomChange={handleBunnyActiveRoomChange}
+          onOpenFriendsInvite={() => openChatModal()}
           onClose={() => {
             setBunnyGameOpen(false);
             setInitialBunnyRoom(null);
@@ -740,6 +783,7 @@ function AppContent() {
           initialRoomCode={initialHorrorRoom}
           defaultPlayerName={user?.displayName}
           onActiveRoomChange={handleHorrorActiveRoomChange}
+          onOpenFriendsInvite={() => openChatModal()}
           onClose={() => {
             setNightmareOpen(false);
             setInitialHorrorRoom(null);
@@ -749,6 +793,23 @@ function AppContent() {
             }
           }}
         />
+      )}
+
+      {/* BIBICH SOCIAL Full Independent Platform + Entrance Animation */}
+      {socialIntroVisible && <BibichSocialIntro onFinish={handleSocialIntroFinish} />}
+      {socialOpen && (
+        <div className="fixed inset-0 z-40 overflow-y-auto bg-[#07080F]">
+          <BibichSocialHub
+            initialPostId={initialSocialPostId}
+            onAcceptGameInvite={handleAcceptGameInvite}
+            onBackToGames={() => {
+              setSocialOpen(false);
+              if (window.location.search.includes('socialPost')) {
+                window.history.replaceState(null, '', window.location.pathname);
+              }
+            }}
+          />
+        </div>
       )}
 
       {/* OS / PWA Standalone App Install Modal */}

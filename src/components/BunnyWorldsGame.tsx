@@ -73,6 +73,7 @@ interface BunnyWorldsGameProps {
   initialRoomCode?: string | null;
   defaultPlayerName?: string;
   onActiveRoomChange?: (roomCode: string | null) => void;
+  onOpenFriendsInvite?: () => void;
 }
 
 const CANVAS_W = 880;
@@ -87,6 +88,7 @@ export function BunnyWorldsGame({
   initialRoomCode = null,
   defaultPlayerName,
   onActiveRoomChange,
+  onOpenFriendsInvite,
 }: BunnyWorldsGameProps) {
   const { isTouchDevice } = useSmartDeviceMode();
   const [save, setSave] = useState<SaveProgress>(() => loadProgress());
@@ -1701,6 +1703,16 @@ export function BunnyWorldsGame({
                         </>
                       )}
                     </button>
+                    {onOpenFriendsInvite && (
+                      <button
+                        type="button"
+                        onClick={onOpenFriendsInvite}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+                      >
+                        <MessageSquare className="h-4 w-4" />
+                        <span>دعوة صديق عبر الرسائل</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 

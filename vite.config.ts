@@ -146,11 +146,18 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
           globIgnores: ['**/bunny-worlds-standalone.html'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api/, /^\/ws/, /bunny-worlds-standalone\.html/],
+          navigateFallbackDenylist: [/^\/api/, /^\/ws/, /^\/auth\//, /bunny-worlds-standalone\.html/],
           runtimeCaching: [
+            {
+              urlPattern: ({url}) => url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws/'),
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
