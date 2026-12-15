@@ -434,9 +434,28 @@ export function NightmareModeGame({
 
   useEffect(() => {
     if (phase !== 'LOBBY' || roomState) return;
+    let cancelled = false;
+    const loadHorrorRooms = async () => {
+      try {
+        const res = await fetch('/api/rooms');
+        if (!res.ok) return;
+        const data = (await res.json()) as { horrorRooms?: PublicHorrorRoom[] };
+        if (!cancelled && Array.isArray(data.horrorRooms)) {
+          setPublicRooms(data.horrorRooms);
+        }
+      } catch {
+        // Ignore transient network error
+      }
+    };
+    void loadHorrorRooms();
     const client = ensureMp();
     client.connectLobbyDirectory();
     client.send({ type: 'rooms:list' });
+    const timer = window.setInterval(() => void loadHorrorRooms(), 6000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [phase, roomState, ensureMp]);
 
   const handleToggleMic = async () => {
@@ -759,8 +778,8 @@ export function NightmareModeGame({
                       <span>دخول سريع لغرفة مفتوحة الآن</span>
                     </button>
 
-                    {/* Live Public Horror Rooms List */}
-                    <div className="rounded-xl border border-white/10 bg-[#121622] p-3">
+                    {/* Live Dedicated Horror Servers & Public Rooms List */}
+                    <div className="rounded-xl border border-emerald-400/25 bg-[#121622] p-3">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
                           <span
@@ -768,11 +787,19 @@ export function NightmareModeGame({
                               wsConnected ? 'bg-emerald-400' : 'bg-amber-400'
                             }`}
                           />
-                          <span>غرف الرعب المفتوحة ({publicRooms.length})</span>
+                          <span>سيرفرات الرعب النشطة ({publicRooms.length})</span>
                         </div>
                         <button
                           type="button"
-                          onClick={() => mpRef.current?.send({ type: 'rooms:list' })}
+                          onClick={() => {
+                            mpRef.current?.send({ type: 'rooms:list' });
+                            void fetch('/api/rooms')
+                              .then((res) => (res.ok ? res.json() : null))
+                              .then((data: { horrorRooms?: PublicHorrorRoom[] } | null) => {
+                                if (data?.horrorRooms) setPublicRooms(data.horrorRooms);
+                              })
+                              .catch(() => {});
+                          }}
                           className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-[#1A2033] px-2 py-0.5 text-[11px] text-slate-300 hover:text-white"
                         >
                           <RefreshCw className="h-3 w-3" />
@@ -781,21 +808,28 @@ export function NightmareModeGame({
                       </div>
                       {publicRooms.length === 0 ? (
                         <p className="mt-2 text-[11px] text-slate-400">
-                          لا توجد غرف مفتوحة حالياً — اضغط «دخول سريع» أو «إنشاء غرفة» وستظهر هنا فوراً.
+                          جاري تحميل السيرفرات... أو اضغط «دخول سريع» / «إنشاء غرفة» للبدء فوراً.
                         </p>
                       ) : (
-                        <div className="mt-2 space-y-1.5 max-h-36 overflow-y-auto">
+                        <div className="mt-2 space-y-1.5 max-h-48 overflow-y-auto">
                           {publicRooms.map((r) => (
                             <div
                               key={r.code}
-                              className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#191F30] px-2.5 py-2 text-xs"
+                              className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                                r.persistent
+                                  ? 'border-emerald-400/25 bg-[#162030]'
+                                  : 'border-white/10 bg-[#191F30]'
+                              }`}
                             >
                               <div className="min-w-0">
-                                <span className="font-bold text-white truncate">{r.hostName}</span>{' '}
+                                <span className="font-bold text-white truncate">
+                                  {r.serverName ?? r.hostName}
+                                </span>{' '}
                                 <span className="font-mono text-amber-300">#{r.code}</span>
                                 <p className="text-[11px] text-slate-400">
+                                  {r.persistent ? 'سيرفر رسمي · ' : ''}
                                   {getHorrorModeConfig(r.difficulty).nameAr} · {r.playerCount}/{r.maxPlayers} ·{' '}
-                                  {r.status === 'PLAYING' ? 'مهمة جارية' : 'انتظار'}
+                                  {r.status === 'PLAYING' ? 'مهمة جارية (ادخل الآن)' : 'متاح للانضمام'}
                                 </p>
                               </div>
                               <button
@@ -861,7 +895,8 @@ export function NightmareModeGame({
                   <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
                     <div>
                       <span className="text-xs text-cyan-300">
-                        {wsConnected ? 'متصل بالغرفة' : 'جاري الاتصال...'} · {roomState.players.length}/4 لاعبين
+                        {wsConnected ? 'متصل بالسيرفر مباشرة' : 'جاري الاتصال...'} · {roomState.players.length}/4 لاعبين
+                        {roomState.serverName ? ` · ${roomState.serverName}` : ''}
                       </span>
                       <div className="mt-1 flex items-center gap-2">
                         <span className="text-xs text-slate-400">رمز الدعوة:</span>

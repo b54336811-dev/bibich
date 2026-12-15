@@ -218,6 +218,8 @@ export interface HorrorChatMessage {
 
 export interface PublicHorrorRoom {
   code: string;
+  serverName?: string;
+  persistent?: boolean;
   hostName: string;
   difficulty: HorrorDifficulty;
   status: 'LOBBY' | 'PLAYING';
@@ -229,6 +231,8 @@ export interface HorrorRoomSnapshot {
   type: 'horror:room_state';
   selfId: string;
   roomCode: string;
+  serverName?: string;
+  persistent?: boolean;
   hostId: string;
   difficulty: HorrorDifficulty;
   status: 'LOBBY' | 'PLAYING';

@@ -502,9 +502,28 @@ export function BunnyWorldsGame({
 
   useEffect(() => {
     if (standaloneMode || screen !== 'ONLINE_LOBBY' || roomState) return;
+    let cancelled = false;
+    const loadRoomsSnapshot = async () => {
+      try {
+        const res = await fetch('/api/rooms');
+        if (!res.ok) return;
+        const data = (await res.json()) as { bunnyRooms?: PublicBunnyRoom[] };
+        if (!cancelled && Array.isArray(data.bunnyRooms)) {
+          setPublicRooms(data.bunnyRooms);
+        }
+      } catch {
+        // Ignore transient network error
+      }
+    };
+    void loadRoomsSnapshot();
     const client = ensureMpClient();
     client.connectLobbyDirectory();
     client.send({ type: 'rooms:list' });
+    const timer = window.setInterval(() => void loadRoomsSnapshot(), 6000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [screen, roomState, standaloneMode, ensureMpClient]);
 
   const handleLeaveOnlineRoom = () => {
@@ -1447,8 +1466,8 @@ export function BunnyWorldsGame({
                   </button>
                 </div>
 
-                {/* Live Public Rooms Directory */}
-                <div className="rounded-2xl border border-white/10 bg-[#151A2A] p-4">
+                {/* Live Dedicated Servers & Public Rooms Directory */}
+                <div className="rounded-2xl border border-emerald-400/30 bg-[#151A2A] p-4">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span
@@ -1457,12 +1476,20 @@ export function BunnyWorldsGame({
                         }`}
                       />
                       <h3 className="font-display text-sm font-bold text-white">
-                        الغرف العامة المفتوحة حالياً ({publicRooms.length})
+                        السيرفرات النشطة والغرف المفتوحة ({publicRooms.length})
                       </h3>
                     </div>
                     <button
                       type="button"
-                      onClick={() => mpClientRef.current?.send({ type: 'rooms:list' })}
+                      onClick={() => {
+                        mpClientRef.current?.send({ type: 'rooms:list' });
+                        void fetch('/api/rooms')
+                          .then((res) => (res.ok ? res.json() : null))
+                          .then((data: { bunnyRooms?: PublicBunnyRoom[] } | null) => {
+                            if (data?.bunnyRooms) setPublicRooms(data.bunnyRooms);
+                          })
+                          .catch(() => {});
+                      }}
                       className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#1D2439] px-2.5 py-1 text-xs text-slate-300 hover:text-white"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
@@ -1472,23 +1499,28 @@ export function BunnyWorldsGame({
 
                   {publicRooms.length === 0 ? (
                     <p className="mt-3 text-xs text-slate-400">
-                      لا توجد غرف مفتوحة في هذه اللحظة — اضغط «دخول سريع» أو «إنشاء غرفة» وستظهر غرفتك هنا فوراً لباقي اللاعبين!
+                      جاري تحميل قائمة السيرفرات... أو اضغط «دخول سريع» / «إنشاء غرفة» للبدء فوراً.
                     </p>
                   ) : (
-                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       {publicRooms.map((r) => (
                         <div
                           key={r.code}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#1B2236] px-3.5 py-2.5"
+                          className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 ${
+                            r.persistent
+                              ? 'border-emerald-400/25 bg-[#192338]'
+                              : 'border-white/10 bg-[#1B2236]'
+                          }`}
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 text-xs font-bold text-white">
-                              <span className="truncate">{r.hostName}</span>
+                              <span className="truncate">{r.serverName ?? r.hostName}</span>
                               <span className="font-mono text-amber-300">#{r.code}</span>
                             </div>
                             <p className="mt-0.5 text-[11px] text-slate-400">
+                              {r.persistent ? 'سيرفر رسمي · ' : ''}
                               {getWorldConfig(r.worldId).nameAr} · مرحلة {r.levelNumber} · {r.playerCount}/{r.maxPlayers} ·{' '}
-                              {r.status === 'RACING' ? 'سباق جارٍ' : 'في الانتظار'}
+                              {r.status === 'RACING' ? 'سباق جارٍ (ادخل الآن)' : 'متاح للانضمام'}
                             </p>
                           </div>
                           <button
@@ -1496,7 +1528,7 @@ export function BunnyWorldsGame({
                             onClick={() => handleJoinPublicRoom(r.code)}
                             className="shrink-0 rounded-lg bg-cyan-400 px-3 py-1.5 text-xs font-bold text-[#071520] hover:bg-cyan-300"
                           >
-                            انضمام
+                            دخول
                           </button>
                         </div>
                       ))}
@@ -1570,9 +1602,15 @@ export function BunnyWorldsGame({
                 <div className="flex flex-col items-center justify-between gap-4 rounded-2xl border border-cyan-400/35 bg-[#161E31] p-5 sm:flex-row">
                   <div>
                     <div className="flex items-center gap-2 text-xs text-cyan-300">
-                      <span>{wsConnected ? 'متصل بالخادم مباشرة' : 'جاري إعادة الاتصال...'}</span>
+                      <span>{wsConnected ? 'متصل بالسيرفر مباشرة' : 'جاري إعادة الاتصال...'}</span>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{roomState.players.length} / 16 لاعباً</span>
+                      {roomState.serverName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-emerald-300 font-semibold">{roomState.serverName}</span>
+                        </>
+                      )}
                     </div>
                     <div className="mt-1 flex items-center gap-3">
                       <span className="text-sm text-slate-300">رمز الغرفة:</span>

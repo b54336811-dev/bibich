@@ -428,9 +428,9 @@ export default function App() {
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
                         <span className="h-2 w-2 rounded-full bg-emerald-400" />
                         <Users className="h-3 w-3" />
-                        {liveStats && liveStats.horrorRoomsCount > 0
-                          ? `${liveStats.horrorRoomsCount} غرف رعب مفتوحة الآن`
-                          : 'أونلاين نشط · دخول سريع وغرف عامة'}
+                        {liveStats
+                          ? `${liveStats.horrorRoomsCount} سيرفرات رعب نشطة الآن`
+                          : 'أونلاين نشط · 4 سيرفرات مفتوحة'}
                       </span>
                     </div>
 
@@ -495,9 +495,9 @@ export default function App() {
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
                         <span className="h-2 w-2 rounded-full bg-emerald-400" />
                         <Users className="h-3 w-3" />
-                        {liveStats && liveStats.bunnyRoomsCount > 0
-                          ? `${liveStats.bunnyRoomsCount} غرف أرنب مفتوحة · ${liveStats.onlinePlayers} متصلون`
-                          : 'أونلاين نشط · دخول سريع وغرف عامة'}
+                        {liveStats
+                          ? `${liveStats.bunnyRoomsCount} سيرفرات نشطة · ${liveStats.onlinePlayers} متصلون`
+                          : 'أونلاين نشط · 4 سيرفرات مفتوحة'}
                       </span>
                     </div>
 
