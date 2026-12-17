@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
+import { Analytics } from '@vercel/analytics/react';
 import { AnimatedDownloadButton } from './components/AnimatedDownloadButton';
 import { BibichIntro3D } from './components/BibichIntro3D';
 import { BibichSocialHub } from './components/BibichSocialHub';
@@ -840,6 +841,7 @@ function AppContent() {
           </button>
         </div>
       )}
+      <Analytics />
     </div>
   );
 }
