@@ -1,146 +1,130 @@
-import { useEffect, useState } from 'react';
-import { Ban, CheckCircle2, KeyRound, ShieldAlert, ShieldCheck, Trash2, Users } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Ban,
+  CheckCircle2,
+  LogIn,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { useSocial } from '../social/SocialContext';
 import type { AdminOverviewData } from '../social/types';
 
 export function SocialAdminView() {
   const {
-    getAdminStatus,
-    claimAdminPasscode,
-    loginAdminPasscode,
+    user,
+    isCloudAdmin,
+    openAuthModal,
     fetchAdminOverview,
     resolveAdminReport,
     toggleBanUserAdmin,
     showToast,
   } = useSocial();
 
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [status, setStatus] = useState<{
-    configuredViaEnv: boolean;
-    claimed: boolean;
-    isAdmin: boolean;
-  } | null>(null);
-  const [passcode, setPasscode] = useState('');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    void getAdminStatus().then(setStatus);
-  }, [getAdminStatus]);
-
-  useEffect(() => {
-    if (!adminToken) return;
-    void fetchAdminOverview(adminToken).then((res) => {
-      if (res.data) setOverview(res.data);
-    });
-  }, [adminToken, fetchAdminOverview]);
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
+  const reloadOverview = useCallback(async () => {
+    if (!isCloudAdmin) return;
     setLoading(true);
-    const needsClaim = status && !status.configuredViaEnv && !status.claimed;
-    const res = needsClaim
-      ? await claimAdminPasscode(passcode)
-      : await loginAdminPasscode(passcode);
+    setErrorMsg(null);
+    const res = await fetchAdminOverview('');
     setLoading(false);
-    if (res.error || !res.adminToken) {
-      setErrorMsg(res.error ?? 'تعذر التحقق.');
-      return;
-    }
-    setAdminToken(res.adminToken);
-    setPasscode('');
-    showToast('تم فتح لوحة المشرف والحماية.');
-  };
-
-  const reloadOverview = async () => {
-    if (!adminToken) return;
-    const res = await fetchAdminOverview(adminToken);
     if (res.data) setOverview(res.data);
-  };
+    else if (res.error) setErrorMsg(res.error);
+  }, [isCloudAdmin, fetchAdminOverview]);
+
+  useEffect(() => {
+    if (isCloudAdmin) {
+      void reloadOverview();
+    }
+  }, [isCloudAdmin, reloadOverview]);
 
   const handleResolveReport = async (
     reportId: string,
     action: 'delete_post' | 'ban_user' | 'dismiss'
   ) => {
-    if (!adminToken) return;
-    const err = await resolveAdminReport(adminToken, reportId, action);
+    const err = await resolveAdminReport('', reportId, action);
     if (!err) {
-      showToast('تم تنفيذ قرار الإشراف.');
+      showToast('تم تنفيذ قرار الإشراف السحابي.');
       await reloadOverview();
+    } else {
+      showToast(err);
     }
   };
 
   const handleToggleBan = async (userId: string) => {
-    if (!adminToken) return;
-    const res = await toggleBanUserAdmin(adminToken, userId);
+    const res = await toggleBanUserAdmin('', userId);
     if (!res.error) {
       showToast(res.banned ? 'تم تعليق الحساب.' : 'تم رفع التعليق عن الحساب.');
       await reloadOverview();
     }
   };
 
-  if (!adminToken) {
-    const needsClaim = status && !status.configuredViaEnv && !status.claimed;
+  if (!isCloudAdmin) {
     return (
-      <div className="mx-auto max-w-md rounded-2xl border border-white/10 bg-[#0F121E] p-6">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-violet-500/20 text-violet-300">
-            <ShieldCheck className="h-6 w-6" />
-          </div>
-          <div>
-            <h3 className="font-display text-base font-bold text-white">
-              لوحة الإشراف والحماية (BIBICH SOCIAL)
-            </h3>
-            <p className="text-xs text-slate-400">
-              {needsClaim
-                ? 'أول تشغيل: عيّن رمز حماية للمشرف لحفظه مشفّراً.'
-                : 'أدخل رمز المشرف لعرض البلاغات وإدارة الحسابات.'}
-            </p>
-          </div>
+      <div className="mx-auto max-w-md rounded-2xl border border-white/10 bg-[#0F121E] p-6 text-center">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-violet-500/20 text-violet-300">
+          <ShieldCheck className="h-6 w-6" />
         </div>
+        <h3 className="mt-3 font-display text-base font-bold text-white">
+          لوحة الإشراف والحماية (BIBICH SOCIAL)
+        </h3>
+        <p className="mt-2 text-xs leading-relaxed text-slate-400">
+          {user
+            ? 'هذه اللوحة محمية بقواعد أمان Firestore ومخصصة لحساب المالك الموثّق عبر Google فقط.'
+            : 'سجّل الدخول بحساب Google المالك لفتح لوحة البلاغات وإدارة الأعضاء مباشرة من السحابة.'}
+        </p>
 
-        <div className="mt-4 rounded-xl border border-white/10 bg-[#090B14] p-3 text-xs leading-relaxed text-slate-300">
-          <p className="font-bold text-blue-300">قواعد الحماية المفعّلة تلقائياً على السيرفر:</p>
+        <div className="mt-4 rounded-xl border border-white/10 bg-[#090B14] p-3 text-right text-xs leading-relaxed text-slate-300">
+          <p className="font-bold text-blue-300">حماية Firebase المفعّلة تلقائياً:</p>
           <ul className="mt-1.5 list-inside list-disc space-y-1 text-slate-400">
-            <li>فحص التوقيع الثنائي (Magic Bytes) لكل صورة وفيديو مرفوع.</li>
-            <li>حد أقصى 10MB للصور و 60MB / 5 دقائق للفيديوهات.</li>
-            <li>دعم البلاغات، حظر الحسابات المسيئة، وحذف المحتوى المخالف.</li>
+            <li>قواعد أمان Firestore تمنع التعديل أو الحذف من غير المالك أو المشرف.</li>
+            <li>فصل البيانات الخاصة (البريد) عن الملفات العامة للأعضاء.</li>
+            <li>التحقق من الروابط والحدود والأحجام قبل الحفظ في السحابة.</li>
           </ul>
         </div>
 
-        {errorMsg && (
-          <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
-            {errorMsg}
-          </div>
-        )}
-
-        <form onSubmit={(e) => void handleAuthSubmit(e)} className="mt-4 space-y-3">
-          <input
-            type="password"
-            required
-            minLength={6}
-            value={passcode}
-            onChange={(e) => setPasscode(e.target.value)}
-            placeholder={needsClaim ? 'اختر رمز مشرف جديد (6+ أحرف)' : 'أدخل رمز المشرف'}
-            className="w-full rounded-xl border border-white/15 bg-[#090B14] px-3.5 py-2.5 text-sm text-white focus:border-violet-400 focus:outline-none"
-          />
+        {!user && (
           <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-l from-violet-500 to-blue-500 text-sm font-bold text-white"
+            type="button"
+            onClick={openAuthModal}
+            className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-l from-violet-500 to-blue-500 text-sm font-bold text-white"
           >
-            <KeyRound className="h-4 w-4" />
-            <span>{loading ? 'جاري التحقق...' : needsClaim ? 'حفظ رمز المشرف وفتح اللوحة' : 'دخول المشرف'}</span>
+            <LogIn className="h-4 w-4" />
+            <span>تسجيل الدخول بحساب Google</span>
           </button>
-        </form>
+        )}
       </div>
     );
   }
 
   return (
     <div className="space-y-5">
+      <div className="flex items-center justify-between rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs">
+        <span className="flex items-center gap-2 font-bold text-emerald-200">
+          <ShieldCheck className="h-4 w-4 text-emerald-400" />
+          <span>تم التحقق من صلاحيات المالك السحابية (Firestore Admin)</span>
+        </span>
+        <button
+          type="button"
+          onClick={() => void reloadOverview()}
+          className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-black/25 px-3 py-1 text-xs font-semibold text-white hover:bg-black/40"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <span>تحديث</span>
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200">
+          {errorMsg}
+        </div>
+      )}
+
       {overview && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-2xl border border-white/10 bg-[#0F121E] p-4">

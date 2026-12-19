@@ -152,10 +152,37 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
           globIgnores: ['**/bunny-worlds-standalone.html'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api/, /^\/ws/, /^\/auth\//, /bunny-worlds-standalone\.html/],
+          navigateFallbackDenylist: [
+            /^\/api/,
+            /^\/ws/,
+            /^\/auth\//,
+            /^\/__\//,
+            /bunny-worlds-standalone\.html/,
+          ],
           runtimeCaching: [
             {
-              urlPattern: ({url}) => url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws/'),
+              urlPattern: ({url}) =>
+                url.pathname.startsWith('/api/') ||
+                url.pathname.startsWith('/ws/') ||
+                url.pathname.startsWith('/__/'),
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({url}) => {
+                const host = url.hostname;
+                if (host === 'fonts.googleapis.com' || host === 'fonts.gstatic.com') {
+                  return false;
+                }
+                return (
+                  host.endsWith('firebaseapp.com') ||
+                  host.endsWith('firebaseio.com') ||
+                  host.endsWith('googleapis.com') ||
+                  host === 'accounts.google.com' ||
+                  host === 'apis.google.com' ||
+                  host === 'www.gstatic.com' ||
+                  host === 'ssl.gstatic.com'
+                );
+              },
               handler: 'NetworkOnly',
             },
             {
@@ -189,7 +216,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

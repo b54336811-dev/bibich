@@ -1,3 +1,5 @@
+import { auth } from '../firebase/config';
+import { CloudHorrorRoomSession } from '../firebase/cloudRooms';
 import type { HorrorClientMessage, HorrorServerEvent } from './types';
 
 type HorrorJoinMessage = Extract<HorrorClientMessage, { type: 'horror:join' }>;
@@ -13,8 +15,9 @@ export class HorrorMultiplayerClient {
   private reconnectAttempts = 0;
   private lastJoinPayload: HorrorJoinMessage | null = null;
 
-  // HTTPS Long-Poll Fallback state
-  private transport: 'none' | 'ws' | 'http' = 'none';
+  // HTTPS Long-Poll & Firestore Cloud Fallback state
+  private transport: 'none' | 'cloud' | 'ws' | 'http' = 'none';
+  private cloudSession: CloudHorrorRoomSession | null = null;
   private httpClientId: string | null = null;
   private httpConnecting = false;
   private pollAbort: AbortController | null = null;
@@ -41,12 +44,29 @@ export class HorrorMultiplayerClient {
 
   connectLobbyDirectory() {
     this.manualClose = false;
+    if (auth.currentUser?.emailVerified) {
+      this.transport = 'cloud';
+      if (!this.cloudSession) {
+        this.cloudSession = new CloudHorrorRoomSession(this.onEvent, this.onStatusChange);
+      }
+      this.cloudSession.watchDirectory();
+      return;
+    }
     this.ensureConnected();
   }
 
   connectAndJoin(joinPayload: HorrorJoinMessage) {
     this.manualClose = false;
     this.lastJoinPayload = joinPayload;
+
+    if (auth.currentUser?.emailVerified) {
+      this.transport = 'cloud';
+      if (!this.cloudSession) {
+        this.cloudSession = new CloudHorrorRoomSession(this.onEvent, this.onStatusChange);
+      }
+      void this.cloudSession.join(joinPayload);
+      return;
+    }
 
     if (this.transport === 'http' && this.httpClientId) {
       this.send(joinPayload);
@@ -309,6 +329,10 @@ export class HorrorMultiplayerClient {
   }
 
   send(msg: HorrorClientMessage) {
+    if (this.transport === 'cloud' && this.cloudSession) {
+      this.cloudSession.send(msg);
+      return;
+    }
     if (this.transport === 'http' && this.httpClientId) {
       if (msg.type === 'horror:move') {
         const now = performance.now();
@@ -404,6 +428,10 @@ export class HorrorMultiplayerClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ clientId: cid }),
       }).catch(() => {});
+    }
+    if (this.cloudSession) {
+      this.cloudSession.disconnect();
+      this.cloudSession = null;
     }
     if (this.ws) {
       this.ws.close();

@@ -1,0 +1,383 @@
+{
+  "entities": {
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public non-PII user profile visible across BIBICH SOCIAL and online games.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatarColor": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "coverUrl": { "type": "string", "maxLength": 500 },
+        "coverTheme": { "type": "string", "maxLength": 32 },
+        "bio": { "type": "string", "maxLength": 240 },
+        "verified": { "type": "boolean" },
+        "banned": { "type": "boolean" },
+        "online": { "type": "boolean" },
+        "followersCount": { "type": "integer" },
+        "followingCount": { "type": "integer" },
+        "postsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "username", "displayName", "avatarColor", "createdAt", "updatedAt"]
+    },
+    "PrivateUserInfo": {
+      "title": "PrivateUserInfo",
+      "description": "Strictly owner/admin-only PII record isolated from public profiles.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Directed friend request between two authenticated users.",
+      "type": "object",
+      "properties": {
+        "fromId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromId", "toId", "status", "createdAt", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Confirmed bidirectional friendship record between userA and userB.",
+      "type": "object",
+      "properties": {
+        "userA": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userB": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userA", "userB", "createdAt"]
+    },
+    "DmThread": {
+      "title": "DmThread",
+      "description": "Private conversation thread header between two users.",
+      "type": "object",
+      "properties": {
+        "userA": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userB": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastMessageText": { "type": "string", "maxLength": 500 },
+        "lastSenderId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userA", "userB", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Individual real-time direct message inside a DM thread.",
+      "type": "object",
+      "properties": {
+        "fromId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "inviteGame": { "type": "string", "enum": ["none", "bunny", "horror"] },
+        "inviteRoomCode": { "type": "string", "maxLength": 12 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromId", "toId", "text", "read", "createdAt"]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Real user-published post or video entry in BIBICH SOCIAL.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorDisplayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "authorAvatarColor": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "authorAvatarUrl": { "type": "string", "maxLength": 500 },
+        "authorVerified": { "type": "boolean" },
+        "kind": { "type": "string", "enum": ["post", "video"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "images": { "type": "array" },
+        "videoUrl": { "type": "string", "maxLength": 500 },
+        "thumbnailUrl": { "type": "string", "maxLength": 500 },
+        "durationSec": { "type": "integer" },
+        "likesCount": { "type": "integer" },
+        "views": { "type": "integer" },
+        "shares": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorDisplayName", "authorUsername", "authorAvatarColor", "kind", "text", "images", "likesCount", "views", "shares", "commentsCount", "createdAt", "updatedAt"]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "User like record under a specific social post.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Comment or nested reply on a social post.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorDisplayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "authorAvatarColor": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "authorAvatarUrl": { "type": "string", "maxLength": 500 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorDisplayName", "authorUsername", "authorAvatarColor", "text", "createdAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Follow edge from followerId to followingId.",
+      "type": "object",
+      "properties": {
+        "followerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerId", "followingId", "createdAt"]
+    },
+    "Block": {
+      "title": "Block",
+      "description": "Block record owned by blockerId.",
+      "type": "object",
+      "properties": {
+        "blockerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerId", "blockedId", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification triggered by likes, comments, replies, follows, shares, or DMs.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromDisplayName": { "type": "string", "maxLength": 40 },
+        "fromAvatarColor": { "type": "string", "maxLength": 16 },
+        "fromAvatarUrl": { "type": "string", "maxLength": 500 },
+        "type": { "type": "string", "enum": ["like", "comment", "reply", "follow", "share", "dm"] },
+        "postId": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fromUserId", "type", "text", "read", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "User-submitted moderation report for posts or accounts.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "maxLength": 40 },
+        "targetType": { "type": "string", "enum": ["post", "user"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "BunnyRoom": {
+      "title": "BunnyRoom",
+      "description": "Cloud-synced multiplayer room for 2D Bunny Worlds.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 8, "pattern": "^[A-Z0-9]+$" },
+        "serverName": { "type": "string", "maxLength": 48 },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 40 },
+        "worldId": { "type": "string", "enum": ["forest", "city", "ocean", "space", "lava"] },
+        "levelNumber": { "type": "integer" },
+        "status": { "type": "string", "enum": ["LOBBY", "RACING"] },
+        "isPublic": { "type": "boolean" },
+        "collectedIds": { "type": "array" },
+        "playerCount": { "type": "integer" },
+        "maxPlayers": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "hostId", "hostName", "worldId", "levelNumber", "status", "isPublic", "collectedIds", "playerCount", "maxPlayers", "createdAt", "updatedAt"]
+    },
+    "BunnyRoomPlayer": {
+      "title": "BunnyRoomPlayer",
+      "description": "Live state of an online player inside a Bunny Worlds room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "outfit": { "type": "string", "enum": ["classic", "explorer", "pirate", "astronaut", "inferno"] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "vx": { "type": "number" },
+        "vy": { "type": "number" },
+        "facing": { "type": "integer" },
+        "onGround": { "type": "boolean" },
+        "walkPhase": { "type": "number" },
+        "carrots": { "type": "integer" },
+        "gold": { "type": "integer" },
+        "finished": { "type": "boolean" },
+        "speaking": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "outfit", "x", "y", "vx", "vy", "facing", "onGround", "walkPhase", "carrots", "gold", "finished", "updatedAt"]
+    },
+    "HorrorRoom": {
+      "title": "HorrorRoom",
+      "description": "Cloud-synced multiplayer room for 3D Nightmare Mode Horror.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 8, "pattern": "^[A-Z0-9]+$" },
+        "serverName": { "type": "string", "maxLength": 48 },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 40 },
+        "difficulty": { "type": "string", "enum": ["easy", "normal", "slightly_hard", "extreme", "no_monster"] },
+        "status": { "type": "string", "enum": ["LOBBY", "PLAYING"] },
+        "isPublic": { "type": "boolean" },
+        "collectedIds": { "type": "array" },
+        "unlockedDoors": { "type": "array" },
+        "openedContainers": { "type": "array" },
+        "generatorOn": { "type": "boolean" },
+        "labOpened": { "type": "boolean" },
+        "exitActivated": { "type": "boolean" },
+        "playerCount": { "type": "integer" },
+        "maxPlayers": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "hostId", "hostName", "difficulty", "status", "isPublic", "collectedIds", "unlockedDoors", "openedContainers", "generatorOn", "labOpened", "exitActivated", "playerCount", "maxPlayers", "createdAt", "updatedAt"]
+    },
+    "HorrorRoomPlayer": {
+      "title": "HorrorRoomPlayer",
+      "description": "Live state of an online survivor inside a Nightmare Mode room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "color": { "type": "string", "maxLength": 16 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" },
+        "yaw": { "type": "number" },
+        "pitch": { "type": "number" },
+        "flashlightOn": { "type": "boolean" },
+        "crouching": { "type": "boolean" },
+        "caught": { "type": "boolean" },
+        "escaped": { "type": "boolean" },
+        "speaking": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "color", "x", "y", "z", "yaw", "pitch", "flashlightOn", "crouching", "caught", "escaped", "updatedAt"]
+    },
+    "RoomChatMessage": {
+      "title": "RoomChatMessage",
+      "description": "Lobby/in-game chat message inside a cloud multiplayer room.",
+      "type": "object",
+      "properties": {
+        "playerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["playerId", "senderName", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public user profiles for social feed, search, and follower lists."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateUserInfo" },
+      "description": "Owner/admin-only private PII information."
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Directed friend requests."
+    },
+    "/friendships/{pairId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Confirmed friend edges."
+    },
+    "/dmThreads/{pairId}": {
+      "schema": { "$ref": "#/entities/DmThread" },
+      "description": "Direct message thread metadata."
+    },
+    "/dmThreads/{pairId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Individual private direct messages."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/SocialPost" },
+      "description": "BIBICH SOCIAL public posts and video entries."
+    },
+    "/posts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/PostLike" },
+      "description": "Per-user post likes."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Comments and nested replies on posts."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "Follow relationships between users."
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/Block" },
+      "description": "User block records."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Private real-time user notifications."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Moderation reports submitted by users."
+    },
+    "/bunnyRooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/BunnyRoom" },
+      "description": "Cloud-synced 2D Bunny Worlds multiplayer rooms."
+    },
+    "/bunnyRooms/{roomCode}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/BunnyRoomPlayer" },
+      "description": "Live players inside a Bunny room."
+    },
+    "/bunnyRooms/{roomCode}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RoomChatMessage" },
+      "description": "Live chat inside a Bunny room."
+    },
+    "/horrorRooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/HorrorRoom" },
+      "description": "Cloud-synced 3D Nightmare Mode multiplayer rooms."
+    },
+    "/horrorRooms/{roomCode}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/HorrorRoomPlayer" },
+      "description": "Live players inside a Nightmare Mode room."
+    },
+    "/horrorRooms/{roomCode}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RoomChatMessage" },
+      "description": "Live chat inside a Nightmare Mode room."
+    }
+  }
+}

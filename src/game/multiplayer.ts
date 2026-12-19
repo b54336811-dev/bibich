@@ -1,3 +1,5 @@
+import { auth } from '../firebase/config';
+import { CloudBunnyRoomSession } from '../firebase/cloudRooms';
 import type { OutfitId, WorldId } from './types';
 
 export interface OnlinePlayer {
@@ -114,8 +116,9 @@ export class MultiplayerClient {
   private intentionallyClosed = false;
   private lastJoinPayload: BunnyJoinPayload | null = null;
 
-  // HTTPS Long-Poll Fallback state
-  private transport: 'none' | 'ws' | 'http' = 'none';
+  // HTTPS Long-Poll & Firestore Cloud Fallback state
+  private transport: 'none' | 'cloud' | 'ws' | 'http' = 'none';
+  private cloudSession: CloudBunnyRoomSession | null = null;
   private httpClientId: string | null = null;
   private httpConnecting = false;
   private pollAbort: AbortController | null = null;
@@ -137,12 +140,28 @@ export class MultiplayerClient {
 
   connectLobbyDirectory() {
     this.intentionallyClosed = false;
+    if (auth.currentUser?.emailVerified) {
+      this.transport = 'cloud';
+      if (!this.cloudSession) {
+        this.cloudSession = new CloudBunnyRoomSession(this.onEvent, this.onConnectionChange);
+      }
+      this.cloudSession.watchDirectory();
+      return;
+    }
     this.ensureConnected();
   }
 
   connectAndJoin(payload: BunnyJoinPayload) {
     this.intentionallyClosed = false;
     this.lastJoinPayload = payload;
+    if (auth.currentUser?.emailVerified) {
+      this.transport = 'cloud';
+      if (!this.cloudSession) {
+        this.cloudSession = new CloudBunnyRoomSession(this.onEvent, this.onConnectionChange);
+      }
+      void this.cloudSession.join(payload);
+      return;
+    }
     this.ensureConnected();
   }
 
@@ -401,6 +420,10 @@ export class MultiplayerClient {
   }
 
   send(payload: Record<string, unknown>) {
+    if (this.transport === 'cloud' && this.cloudSession) {
+      this.cloudSession.send(payload);
+      return;
+    }
     if (this.transport === 'http' && this.httpClientId) {
       if (payload.type === 'player:move') {
         const now = performance.now();
@@ -462,6 +485,10 @@ export class MultiplayerClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ clientId: cid }),
       }).catch(() => {});
+    }
+    if (this.cloudSession) {
+      this.cloudSession.disconnect();
+      this.cloudSession = null;
     }
     if (this.ws) {
       this.ws.close();
