@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { Cloud, CheckCircle2, ExternalLink, ShieldCheck, X } from 'lucide-react';
+import { Check, Cloud, CheckCircle2, Copy, ExternalLink, ShieldCheck, X } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { useSocial } from '../social/SocialContext';
 
 export function SocialAuthModal() {
   const { authModalOpen, closeAuthModal, loginWithGoogle } = useSocial();
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   if (!authModalOpen) return null;
 
@@ -16,11 +18,27 @@ export function SocialAuthModal() {
       return true;
     }
   })();
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const needsUnauthorizedHelp =
+    Boolean(errorMsg) &&
+    (errorMsg?.includes('Authorized Domains') || errorMsg?.includes('auth/unauthorized-domain'));
   const needsStandaloneHint =
     Boolean(errorMsg) &&
     (errorMsg?.includes('auth/network-request-failed') ||
       errorMsg?.includes('auth/internal-error') ||
       errorMsg?.includes('Cookies'));
+  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+  const handleCopyHost = async () => {
+    if (!currentHost) return;
+    try {
+      await navigator.clipboard.writeText(currentHost);
+      setCopiedHost(true);
+      setTimeout(() => setCopiedHost(false), 2000);
+    } catch {
+      // Clipboard API unavailable
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
@@ -86,6 +104,33 @@ export function SocialAuthModal() {
           {errorMsg && (
             <div className="space-y-2.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-2.5 text-xs font-semibold leading-relaxed text-rose-200">
               <div>{errorMsg}</div>
+              {needsUnauthorizedHelp && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {currentHost && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyHost()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-white/20"
+                    >
+                      {copiedHost ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-300" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedHost ? 'تم نسخ النطاق' : `نسخ النطاق: ${currentHost}`}</span>
+                    </button>
+                  )}
+                  <a
+                    href={firebaseAuthSettingsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-[11px] font-bold text-amber-100 transition-colors hover:bg-amber-500/30"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>إعدادات نطاقات Firebase</span>
+                  </a>
+                </div>
+              )}
               {needsStandaloneHint && isInIframe && (
                 <a
                   href={typeof window !== 'undefined' ? window.location.href : '/'}

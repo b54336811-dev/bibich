@@ -822,7 +822,10 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return 'قام المتصفح بحظر نافذة Google المنبثقة. اسمح بالنوافذ المنبثقة لهذا الموقع ثم أعد المحاولة.';
       }
       if (code === 'auth/unauthorized-domain') {
-        return 'هذا الرابط غير مضاف بعد في نطاقات Firebase المصرح لها (Authorized Domains). افتح الرابط الرسمي للموقع أو أضفه في لوحة Firebase.';
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+        return currentHost
+          ? `النطاق الحالي (${currentHost}) غير مضاف بعد في نطاقات Firebase المصرح لها (Authorized Domains). أضفه من لوحة Firebase أو افتح الرابط الرسمي للموقع.`
+          : 'هذا الملف أو الرابط غير مصرح له بتسجيل الدخول عبر Google (auth/unauthorized-domain). افتح الرابط الرسمي للموقع عبر https.';
       }
       if (code === 'auth/network-request-failed') {
         return 'تعذر الوصول إلى خوادم Google (auth/network-request-failed). تحقق من الإنترنت ووقت الجهاز، عطّل مانع الإعلانات أو VPN، أو افتح الموقع في تبويب متصفح مستقل خارج نافذة المعاينة.';
