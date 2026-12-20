@@ -50,6 +50,7 @@ export function SocialProfileView({
   const [editingBio, setEditingBio] = useState(false);
   const [editName, setEditName] = useState('');
   const [editBio, setEditBio] = useState('');
+  const [editAge, setEditAge] = useState('');
   const [editTheme, setEditTheme] = useState('cosmic-violet');
   const [saving, setSaving] = useState(false);
 
@@ -66,6 +67,7 @@ export function SocialProfileView({
           setPosts(res.posts);
           setEditName(res.profile.displayName);
           setEditBio(res.profile.bio ?? '');
+          setEditAge(res.profile.age ? String(res.profile.age) : '');
           setEditTheme(res.profile.coverTheme ?? 'cosmic-violet');
         } else {
           setProfile(null);
@@ -128,9 +130,15 @@ export function SocialProfileView({
   const handleSaveProfileText = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    const parsedAge = editAge.trim() ? Number(editAge.trim()) : null;
+    const validAge =
+      parsedAge !== null && Number.isInteger(parsedAge) && parsedAge >= 5 && parsedAge <= 120
+        ? parsedAge
+        : null;
     const err = await updateMyProfile({
       displayName: editName.trim(),
       bio: editBio.trim(),
+      age: validAge,
       coverTheme: editTheme,
     });
     setSaving(false);
@@ -141,6 +149,7 @@ export function SocialProfileView({
               ...prev,
               displayName: editName.trim() || prev.displayName,
               bio: editBio.trim(),
+              age: validAge ?? undefined,
               coverTheme: editTheme,
             }
           : prev
@@ -304,9 +313,10 @@ export function SocialProfileView({
                 <Check className="h-4 w-4 rounded-full bg-blue-500 p-0.5 text-white" />
               )}
             </div>
-            <p className="text-xs text-slate-400" dir="ltr">
-              @{profile.username}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+              <span dir="ltr">@{profile.username}</span>
+              {profile.age && <span>• {profile.age} سنة</span>}
+            </div>
             {profile.bio && (
               <p className="mt-2.5 text-sm leading-relaxed text-slate-200">{profile.bio}</p>
             )}
@@ -329,15 +339,29 @@ export function SocialProfileView({
               onSubmit={(e) => void handleSaveProfileText(e)}
               className="mt-4 space-y-3 rounded-xl border border-white/10 bg-[#0A0C15] p-4"
             >
-              <div>
-                <label className="block text-xs font-semibold text-slate-300">الاسم الظاهر</label>
-                <input
-                  type="text"
-                  maxLength={24}
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-white/15 bg-[#111524] px-3 py-2 text-xs text-white"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-300">الاسم الظاهر</label>
+                  <input
+                    type="text"
+                    maxLength={24}
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-white/15 bg-[#111524] px-3 py-2 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300">العمر</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={120}
+                    value={editAge}
+                    onChange={(e) => setEditAge(e.target.value)}
+                    placeholder="18"
+                    className="mt-1 w-full rounded-lg border border-white/15 bg-[#111524] px-3 py-2 text-xs text-white"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-300">الوصف الشخصي</label>

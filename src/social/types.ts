@@ -4,6 +4,7 @@ export interface SocialUser {
   displayName: string;
   avatarColor: string;
   online: boolean;
+  age?: number;
   bio?: string;
   avatarUrl?: string;
   coverUrl?: string;

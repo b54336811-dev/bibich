@@ -1351,6 +1351,7 @@ function publicUserView(u: StoredUser) {
     displayName: u.displayName,
     avatarColor: u.avatarColor,
     online: isUserOnline(u.id),
+    age: u.age,
     bio: u.bio,
     avatarUrl: u.avatarUrl,
     coverUrl: u.coverUrl,
@@ -1480,12 +1481,23 @@ async function startServer() {
       return;
     }
 
+    const rawColor = typeof body.avatarColor === 'string' ? body.avatarColor.trim() : '';
+    const avatarColor = /^#[0-9a-fA-F]{6}$/.test(rawColor)
+      ? rawColor
+      : AVATAR_COLORS[socialStore.users.length % AVATAR_COLORS.length];
+    const bio = typeof body.bio === 'string' ? body.bio.trim().slice(0, 240) : undefined;
+    const rawAge = body.age !== undefined && body.age !== '' && body.age !== null ? Number(body.age) : NaN;
+    const age = Number.isInteger(rawAge) && rawAge >= 5 && rawAge <= 120 ? rawAge : undefined;
+
     const newUser: StoredUser = {
       id: crypto.randomUUID(),
       username: rawUsername,
       displayName,
       passwordHash: hashPassword(password),
-      avatarColor: AVATAR_COLORS[socialStore.users.length % AVATAR_COLORS.length],
+      avatarColor,
+      authProvider: 'local',
+      ...(bio ? { bio } : {}),
+      ...(age !== undefined ? { age } : {}),
       createdAt: Date.now(),
     };
     socialStore.users.push(newUser);

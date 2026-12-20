@@ -184,4 +184,55 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
+export const OFFICIAL_APP_URL =
+  'https://ais-pre-4o3fiufkzbml3npjcgrt2h-1038197284004.europe-west2.run.app';
+
+let cachedDomainAuthorized: boolean | null = null;
+let domainCheckPromise: Promise<boolean | null> | null = null;
+
+export function checkCurrentDomainAuthorized(): Promise<boolean | null> {
+  if (typeof window === 'undefined') return Promise.resolve(true);
+  if (cachedDomainAuthorized !== null) return Promise.resolve(cachedDomainAuthorized);
+  if (domainCheckPromise) return domainCheckPromise;
+
+  const currentHost = window.location.hostname.toLowerCase();
+  if (!currentHost) {
+    cachedDomainAuthorized = false;
+    return Promise.resolve(false);
+  }
+
+  domainCheckPromise = (async () => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+        { signal: controller.signal }
+      );
+      if (!res.ok) return null;
+      const data = (await res.json()) as { authorizedDomains?: unknown };
+      if (!Array.isArray(data.authorizedDomains) || data.authorizedDomains.length === 0) {
+        return null;
+      }
+      const allowed = data.authorizedDomains.some((d) => {
+        if (typeof d !== 'string') return false;
+        const lower = d.toLowerCase();
+        return currentHost === lower || currentHost.endsWith(`.${lower}`);
+      });
+      cachedDomainAuthorized = allowed;
+      return allowed;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+      domainCheckPromise = null;
+    }
+  })();
+
+  return domainCheckPromise;
+}
+
 void testConnection();
+if (typeof window !== 'undefined') {
+  void checkCurrentDomainAuthorized();
+}

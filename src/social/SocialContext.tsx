@@ -190,11 +190,87 @@ interface SafeFetchResult<T> {
   error?: string;
 }
 
-async function uploadToLocalMediaEndpoint(files: File[]): Promise<SafeFetchResult<{ ok: boolean; files?: UploadedMediaFile[]; error?: string }>> {
+const LOCAL_TOKEN_STORAGE_KEY = 'bibich_session_token';
+
+function readStoredLocalToken(): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage.getItem(LOCAL_TOKEN_STORAGE_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredLocalToken(token: string | null) {
+  try {
+    if (typeof window === 'undefined') return;
+    if (token) window.localStorage.setItem(LOCAL_TOKEN_STORAGE_KEY, token);
+    else window.localStorage.removeItem(LOCAL_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+async function safeLocalFetch<T>(
+  path: string,
+  options: RequestInit = {},
+  token?: string | null
+): Promise<SafeFetchResult<T>> {
+  try {
+    const headers = new Headers(options.headers);
+    if (token && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const res = await fetch(path, {
+      ...options,
+      headers,
+      credentials: 'include',
+    });
+    const text = await res.text();
+    let parsed: (T & { ok?: boolean; error?: string }) | null = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as T & { ok?: boolean; error?: string };
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!res.ok || (parsed && parsed.ok === false)) {
+      return {
+        ok: false,
+        status: res.status,
+        data: parsed,
+        error: parsed?.error || 'تعذر إتمام الطلب الآن. حاول مرة أخرى.',
+      };
+    }
+    return { ok: true, status: res.status, data: parsed };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: 'تعذر الاتصال بالخادم. تحقق من اتصالك وأعد المحاولة.',
+    };
+  }
+}
+
+async function uploadToLocalMediaEndpoint(
+  files: File[],
+  token?: string | null
+): Promise<SafeFetchResult<{ ok: boolean; files?: UploadedMediaFile[]; error?: string }>> {
   try {
     const fd = new FormData();
     for (const f of files) fd.append('files', f);
-    const res = await fetch('/api/social/upload', { method: 'POST', body: fd });
+    const headers = new Headers();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    const res = await fetch('/api/social/upload', {
+      method: 'POST',
+      body: fd,
+      headers,
+      credentials: 'include',
+    });
     const text = await res.text();
     let parsed: { ok: boolean; files?: UploadedMediaFile[]; error?: string } | null = null;
     if (text) {
@@ -249,7 +325,12 @@ interface SocialContextValue {
   showToast: (msg: string) => void;
   loginWithGoogle: () => Promise<string | null>;
   login: (username: string, password: string) => Promise<string | null>;
-  register: (username: string, displayName: string, password: string) => Promise<string | null>;
+  register: (
+    username: string,
+    displayName: string,
+    password: string,
+    extra?: { age?: number; bio?: string; avatarColor?: string; avatarFile?: File | null }
+  ) => Promise<string | null>;
   registerEmail: (email: string, displayName: string, password: string, username?: string) => Promise<string | null>;
   requestPhoneOtp: (phone: string) => Promise<{ ok: boolean; phone?: string; previewOtp?: string; error?: string }>;
   verifyPhoneOtp: (phone: string, code: string, displayName?: string) => Promise<string | null>;
@@ -301,6 +382,7 @@ interface SocialContextValue {
   updateMyProfile: (payload: {
     displayName?: string;
     bio?: string;
+    age?: number | null;
     avatarUrl?: string;
     coverUrl?: string;
     coverTheme?: string;
@@ -334,9 +416,30 @@ const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {
   const [firebaseReady, setFirebaseReady] = useState(false);
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
+  const [localToken, setLocalToken] = useState<string | null>(() => readStoredLocalToken());
+  const localTokenRef = useRef<string | null>(localToken);
+  localTokenRef.current = localToken;
   const [user, setUser] = useState<SocialUser | null>(null);
   const userRef = useRef<SocialUser | null>(null);
   userRef.current = user;
+
+  const isLocalMode = useCallback(() => Boolean(localTokenRef.current && !auth.currentUser), []);
+
+  const applyLocalOverview = useCallback((data: Record<string, unknown>) => {
+    if (data.user && typeof data.user === 'object') {
+      setUser(data.user as SocialUser);
+    }
+    if (Array.isArray(data.friends)) {
+      setFriends(data.friends as FriendSummary[]);
+      setFriendIds(new Set((data.friends as FriendSummary[]).map((f) => f.id)));
+    }
+    if (Array.isArray(data.incomingRequests)) {
+      setIncomingRequests(data.incomingRequests as IncomingFriendRequest[]);
+    }
+    if (Array.isArray(data.outgoingRequests)) {
+      setOutgoingRequests(data.outgoingRequests as OutgoingFriendRequest[]);
+    }
+  }, []);
 
   const [isCloudAdmin, setIsCloudAdmin] = useState(false);
   const [friends, setFriends] = useState<FriendSummary[]>([]);
@@ -465,23 +568,32 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       seenNotifIdsRef.current.clear();
 
       if (!nextUser) {
-        setUser(null);
-        setIsCloudAdmin(false);
-        setFriends([]);
-        setIncomingRequests([]);
-        setOutgoingRequests([]);
-        setMessagesByFriend({});
-        setNotifications([]);
-        setFollowingIds(new Set());
-        setBlockedIds(new Set());
-        setFriendIds(new Set());
-        setKnownThreads(new Map());
+        if (!localTokenRef.current) {
+          setUser(null);
+          setIsCloudAdmin(false);
+          setFriends([]);
+          setIncomingRequests([]);
+          setOutgoingRequests([]);
+          setMessagesByFriend({});
+          setNotifications([]);
+          setFollowingIds(new Set());
+          setBlockedIds(new Set());
+          setFriendIds(new Set());
+          setKnownThreads(new Map());
+        }
         setFirebaseReady(true);
         return;
       }
 
+      if (localTokenRef.current) {
+        localTokenRef.current = null;
+        setLocalToken(null);
+        writeStoredLocalToken(null);
+      }
+
       const adminClaim = Boolean(nextUser.emailVerified && nextUser.email === ADMIN_EMAIL);
       setIsCloudAdmin(adminClaim);
+      setAuthModalOpen(false);
 
       const loaded = await ensureCloudProfile(nextUser);
       if (loaded) {
@@ -491,6 +603,57 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     });
     return () => unsub();
   }, [ensureCloudProfile]);
+
+  // Restore direct account session (username/password) when not signed in via Google
+  useEffect(() => {
+    if (!firebaseReady || fbUser || !localToken) return;
+    let cancelled = false;
+    void (async () => {
+      const res = await safeLocalFetch<Record<string, unknown>>('/api/auth/me', {}, localToken);
+      if (cancelled) return;
+      if (!res.ok || !res.data) {
+        if (res.status === 401) {
+          localTokenRef.current = null;
+          setLocalToken(null);
+          writeStoredLocalToken(null);
+          setUser(null);
+        }
+        return;
+      }
+      if (typeof res.data.token === 'string') {
+        localTokenRef.current = res.data.token;
+        setLocalToken(res.data.token);
+        writeStoredLocalToken(res.data.token);
+      }
+      applyLocalOverview(res.data);
+      const nRes = await safeLocalFetch<{ notifications?: SocialNotification[] }>(
+        '/api/social/notifications',
+        {},
+        typeof res.data.token === 'string' ? res.data.token : localToken
+      );
+      if (!cancelled && nRes.ok && Array.isArray(nRes.data?.notifications)) {
+        setNotifications(nRes.data.notifications);
+      }
+    })();
+
+    const timer = window.setInterval(() => {
+      if (cancelled || !localTokenRef.current || auth.currentUser) return;
+      void safeLocalFetch<{ notifications?: SocialNotification[] }>(
+        '/api/social/notifications',
+        {},
+        localTokenRef.current
+      ).then((nRes) => {
+        if (!cancelled && nRes.ok && Array.isArray(nRes.data?.notifications)) {
+          setNotifications(nRes.data.notifications);
+        }
+      });
+    }, 15000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [firebaseReady, fbUser, localToken, applyLocalOverview]);
 
   // Real-time cloud listeners gated on firebaseReady && fbUser
   useEffect(() => {
@@ -815,31 +978,31 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       signedInUser = cred.user;
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
+      if (code) {
+        console.warn('Google sign-in unavailable:', code);
+      }
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return 'تم إغلاق نافذة تسجيل الدخول قبل الإكمال.';
+        return null;
       }
       if (code === 'auth/popup-blocked') {
-        return 'قام المتصفح بحظر نافذة Google المنبثقة. اسمح بالنوافذ المنبثقة لهذا الموقع ثم أعد المحاولة.';
+        return 'قام المتصفح بحظر نافذة تسجيل الدخول. اسمح بالنوافذ المنبثقة لهذا الموقع ثم أعد المحاولة.';
       }
       if (code === 'auth/unauthorized-domain') {
-        const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
-        return currentHost
-          ? `النطاق الحالي (${currentHost}) غير مضاف بعد في نطاقات Firebase المصرح لها (Authorized Domains). أضفه من لوحة Firebase أو افتح الرابط الرسمي للموقع.`
-          : 'هذا الملف أو الرابط غير مصرح له بتسجيل الدخول عبر Google (auth/unauthorized-domain). افتح الرابط الرسمي للموقع عبر https.';
+        return 'تسجيل الدخول عبر Google متاح حالياً عبر الرابط الرسمي للموقع فقط.';
       }
       if (code === 'auth/network-request-failed') {
-        return 'تعذر الوصول إلى خوادم Google (auth/network-request-failed). تحقق من الإنترنت ووقت الجهاز، عطّل مانع الإعلانات أو VPN، أو افتح الموقع في تبويب متصفح مستقل خارج نافذة المعاينة.';
+        return 'تعذر إكمال الاتصال بخدمة Google الآن. تأكد من اتصالك بالإنترنت أو افتح الموقع في متصفح مستقل وأعد المحاولة.';
       }
       if (code === 'auth/web-storage-unsupported') {
-        return 'المتصفح يمنع تخزين الجلسة وملفات تعريف الارتباط (Cookies). افتح الموقع في تبويب Chrome أو Safari مستقل واسمح بملفات الارتباط.';
+        return 'المتصفح يمنع حفظ الجلسة الحالية. افتح الموقع في متصفح Chrome أو Safari مستقل وأعد المحاولة.';
       }
       if (code === 'auth/operation-not-allowed') {
-        return 'تسجيل الدخول عبر Google غير مفعّل في لوحة Firebase Authentication حالياً.';
+        return 'تسجيل الدخول عبر Google غير متاح مؤقتاً. يرجى المحاولة لاحقاً.';
       }
       if (code === 'auth/internal-error') {
-        return 'حدث خطأ مؤقت في اتصال نافذة Google (auth/internal-error). افتح الموقع في تبويب مستقل وأعد المحاولة.';
+        return 'حدث تعثر مؤقت أثناء تسجيل الدخول. افتح الموقع في متصفح مستقل وأعد المحاولة.';
       }
-      return `تعذر تسجيل الدخول عبر Google (${code || 'network'}). تأكد من اتصالك وأعد المحاولة.`;
+      return 'تعذر تسجيل الدخول حالياً. تأكد من اتصالك بالإنترنت وأعد المحاولة.';
     }
 
     try {
@@ -859,34 +1022,102 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     }
   }, [ensureCloudProfile, pushToast]);
 
-  const login = async (): Promise<string | null> => {
-    return 'لتسجيل الدخول السحابي الدائم بين جميع الأجهزة والهواتف، استخدم زر «المتابعة عبر Google» أعلاه.';
+  const login = async (username: string, password: string): Promise<string | null> => {
+    const res = await safeLocalFetch<Record<string, unknown>>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: username.trim(), password }),
+    });
+    if (!res.ok || !res.data || typeof res.data.token !== 'string') {
+      return res.error || 'اسم المستخدم أو كلمة المرور غير صحيحة.';
+    }
+    const token = res.data.token;
+    localTokenRef.current = token;
+    setLocalToken(token);
+    writeStoredLocalToken(token);
+    applyLocalOverview(res.data);
+    setAuthModalOpen(false);
+    const displayName = (res.data.user as SocialUser | undefined)?.displayName ?? username;
+    pushToast(`أهلاً بعودتك يا ${displayName}!`);
+    return null;
   };
 
-  const register = async (): Promise<string | null> => {
-    return 'لإنشاء حساب سحابي دائم محفوظ للأبد، اضغط على زر «المتابعة عبر Google» أعلاه.';
+  const register = async (
+    username: string,
+    displayName: string,
+    password: string,
+    extra?: { age?: number; bio?: string; avatarColor?: string; avatarFile?: File | null }
+  ): Promise<string | null> => {
+    const res = await safeLocalFetch<Record<string, unknown>>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: username.trim(),
+        displayName: displayName.trim(),
+        password,
+        ...(extra?.age !== undefined ? { age: extra.age } : {}),
+        ...(extra?.bio ? { bio: extra.bio.trim() } : {}),
+        ...(extra?.avatarColor ? { avatarColor: extra.avatarColor } : {}),
+      }),
+    });
+    if (!res.ok || !res.data || typeof res.data.token !== 'string') {
+      return res.error || 'تعذر إنشاء الحساب الآن. تأكد من البيانات وحاول مجدداً.';
+    }
+    const token = res.data.token;
+    localTokenRef.current = token;
+    setLocalToken(token);
+    writeStoredLocalToken(token);
+    applyLocalOverview(res.data);
+
+    // Optional instant avatar upload during signup
+    if (extra?.avatarFile) {
+      const up = await uploadToLocalMediaEndpoint([extra.avatarFile], token);
+      const uploadedUrl = up.data?.files?.[0]?.url;
+      if (up.ok && uploadedUrl) {
+        const patch = await safeLocalFetch<{ user?: SocialUser }>(
+          '/api/social/profile',
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ avatarUrl: uploadedUrl }),
+          },
+          token
+        );
+        if (patch.ok && patch.data?.user) {
+          setUser(patch.data.user);
+        }
+      }
+    }
+
+    setAuthModalOpen(false);
+    pushToast(`تم إنشاء حسابك يا ${displayName.trim() || username}! يمكنك النشر والدردشة الآن.`);
+    return null;
   };
 
   const registerEmail = async (): Promise<string | null> => {
-    return 'المصادقة السحابية المفعّلة حالياً هي تسجيل الدخول عبر Google (حفظ دائم ومجاني على جميع الأجهزة).';
+    return 'يمكنك إنشاء حساب مباشر بالاسم والعمر والصورة فوراً بدون بريد إلكتروني.';
   };
 
   const requestPhoneOtp = async () => ({
     ok: false,
-    error: 'الدخول برقم الهاتف غير مفعّل بعد في Firebase Console — استخدم زر Google للدخول السحابي الفوري.',
+    error: 'الدخول برقم الهاتف غير متاح حالياً — استخدم إنشاء الحساب السريع أو Google.',
   });
 
   const verifyPhoneOtp = async () =>
-    'الدخول برقم الهاتف غير مفعّل بعد في Firebase Console — استخدم زر Google.';
+    'الدخول برقم الهاتف غير متاح حالياً — استخدم إنشاء الحساب السريع أو Google.';
 
   const connectProvider = async (provider: 'google' | 'facebook') => {
     if (provider === 'google') return loginWithGoogle();
-    return 'المتابعة عبر Facebook غير مفعّلة في Firebase Console حالياً — استخدم زر Google للدخول السحابي الدائم.';
+    return 'المتابعة عبر Facebook غير متاحة حالياً — استخدم إنشاء الحساب السريع أو Google.';
   };
 
   const getOAuthStartUrl = async () => ({ configured: false });
 
   const logout = async () => {
+    if (localTokenRef.current) {
+      const tok = localTokenRef.current;
+      localTokenRef.current = null;
+      setLocalToken(null);
+      writeStoredLocalToken(null);
+      void safeLocalFetch('/api/auth/logout', { method: 'POST' }, tok);
+    }
     if (auth.currentUser) {
       try {
         await updateDoc(doc(db, 'publicProfiles', auth.currentUser.uid), {
@@ -896,8 +1127,17 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       } catch {
         // Non-fatal
       }
+      await firebaseSignOut(auth);
     }
-    await firebaseSignOut(auth);
+    setUser(null);
+    setFriends([]);
+    setIncomingRequests([]);
+    setOutgoingRequests([]);
+    setMessagesByFriend({});
+    setNotifications([]);
+    setFollowingIds(new Set());
+    setBlockedIds(new Set());
+    setFriendIds(new Set());
     setChatModalOpen(false);
     setActiveChatFriendId(null);
     setChatError(null);
@@ -905,14 +1145,27 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   };
 
   const refreshOverview = useCallback(async () => {
+    if (localTokenRef.current && !auth.currentUser) {
+      const res = await safeLocalFetch<Record<string, unknown>>('/api/auth/me', {}, localTokenRef.current);
+      if (res.ok && res.data) applyLocalOverview(res.data);
+      return;
+    }
     if (!auth.currentUser) return;
     profileCacheRef.current.clear();
     const prof = await getCachedProfile(auth.currentUser.uid);
     if (prof) setUser(prof);
-  }, [getCachedProfile]);
+  }, [applyLocalOverview, getCachedProfile]);
 
   const searchUsers = useCallback(
     async (rawQuery: string): Promise<UserSearchResult[]> => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<{ results?: UserSearchResult[] }>(
+          `/api/users/search?q=${encodeURIComponent(rawQuery.trim())}`,
+          {},
+          localTokenRef.current
+        );
+        return res.ok && Array.isArray(res.data?.results) ? res.data.results : [];
+      }
       const qText = rawQuery.trim().toLowerCase();
       try {
         const snap = await getDocs(
@@ -944,11 +1197,30 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return [];
       }
     },
-    [incomingRequests, outgoingRequests, friendIds, blockedIds]
+    [isLocalMode, incomingRequests, outgoingRequests, friendIds, blockedIds]
   );
 
   const sendFriendRequest = useCallback(
     async (targetUserId: string): Promise<'requested' | 'accepted' | 'already_friends' | null> => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<{ status?: 'requested' | 'accepted' | 'already_friends' }>(
+          '/api/friends/request',
+          { method: 'POST', body: JSON.stringify({ targetUserId }) },
+          localTokenRef.current
+        );
+        if (res.ok && res.data?.status) {
+          pushToast(
+            res.data.status === 'accepted'
+              ? 'أصبحتما صديقين الآن!'
+              : res.data.status === 'already_friends'
+                ? 'أنتما صديقان بالفعل.'
+                : 'تم إرسال طلب الصداقة.'
+          );
+          void refreshOverview();
+          return res.data.status;
+        }
+        return null;
+      }
       const me = auth.currentUser;
       if (!me) {
         setAuthModalOpen(true);
@@ -993,11 +1265,26 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return null;
       }
     },
-    [friendIds, pushToast]
+    [isLocalMode, refreshOverview, friendIds, pushToast]
   );
 
   const respondFriendRequest = useCallback(
     async (fromUserId: string, action: 'accept' | 'decline') => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<Record<string, unknown>>(
+          '/api/friends/respond',
+          { method: 'POST', body: JSON.stringify({ fromUserId, action }) },
+          localTokenRef.current
+        );
+        if (res.ok && res.data) {
+          applyLocalOverview(res.data);
+          if (action === 'accept') {
+            setActiveChatFriendId(fromUserId);
+            pushToast('تم قبول طلب الصداقة! يمكنك الدردشة واللعب معاً الآن.');
+          }
+        }
+        return;
+      }
       const me = auth.currentUser;
       if (!me) return;
       const reqId = `${fromUserId}_${me.uid}`;
@@ -1025,11 +1312,24 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         setChatError('تعذر تحديث طلب الصداقة.');
       }
     },
-    [pushToast]
+    [isLocalMode, applyLocalOverview, pushToast]
   );
 
   const removeFriend = useCallback(
     async (friendId: string) => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<Record<string, unknown>>(
+          `/api/friends/${encodeURIComponent(friendId)}`,
+          { method: 'DELETE' },
+          localTokenRef.current
+        );
+        if (res.ok && res.data) {
+          applyLocalOverview(res.data);
+          if (activeChatFriendId === friendId) setActiveChatFriendId(null);
+          pushToast('تمت إزالة الصديق.');
+        }
+        return;
+      }
       const me = auth.currentUser;
       if (!me) return;
       const pairId = deterministicPairId(me.uid, friendId);
@@ -1041,10 +1341,21 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         logFirestoreError(err, OperationType.DELETE, `friendships/${pairId}`);
       }
     },
-    [activeChatFriendId, pushToast]
+    [isLocalMode, applyLocalOverview, activeChatFriendId, pushToast]
   );
 
   const loadMessages = useCallback(async (friendId: string) => {
+    if (isLocalMode()) {
+      const res = await safeLocalFetch<{ messages?: DirectMessage[] }>(
+        `/api/dm/messages?friendId=${encodeURIComponent(friendId)}`,
+        {},
+        localTokenRef.current
+      );
+      if (res.ok && Array.isArray(res.data?.messages)) {
+        setMessagesByFriend((prev) => ({ ...prev, [friendId]: res.data!.messages! }));
+      }
+      return;
+    }
     const me = auth.currentUser;
     if (!me || !friendId) return;
     const pairId = deterministicPairId(me.uid, friendId);
@@ -1081,10 +1392,26 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       logFirestoreError(err, OperationType.LIST, `dmThreads/${pairId}/messages`);
     }
-  }, []);
+  }, [isLocalMode]);
 
   const sendMessage = useCallback(
     async (toUserId: string, text: string, invite?: DirectMessageInvite): Promise<boolean> => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<{ message?: DirectMessage }>(
+          '/api/dm/send',
+          { method: 'POST', body: JSON.stringify({ toUserId, text: text.trim(), invite }) },
+          localTokenRef.current
+        );
+        if (res.ok && res.data?.message) {
+          setMessagesByFriend((prev) => ({
+            ...prev,
+            [toUserId]: [...(prev[toUserId] ?? []), res.data!.message!],
+          }));
+          return true;
+        }
+        setChatError(res.error || 'تعذر إرسال الرسالة الآن.');
+        return false;
+      }
       const me = auth.currentUser;
       const myProfile = userRef.current;
       if (!me || !myProfile) {
@@ -1156,12 +1483,12 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return false;
       }
     },
-    []
+    [isLocalMode]
   );
 
   const startDirectChatWithUser = useCallback(
     (targetUser: SocialUser) => {
-      if (!auth.currentUser) {
+      if (!auth.currentUser && !localTokenRef.current) {
         setAuthModalOpen(true);
         return;
       }
@@ -1177,7 +1504,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   );
 
   const openChatModal = (friendId?: string) => {
-    if (!auth.currentUser) {
+    if (!auth.currentUser && !localTokenRef.current) {
       setAuthModalOpen(true);
       return;
     }
@@ -1192,16 +1519,16 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   };
 
   // =========================================================================
-  // BIBICH SOCIAL Content & Interaction (Cloud Firestore)
+  // BIBICH SOCIAL Content & Interaction (Cloud Firestore + Direct Local API)
   // =========================================================================
 
   const uploadMediaFiles = useCallback(
     async (files: File[]): Promise<{ files: UploadedMediaFile[]; error?: string }> => {
-      if (!auth.currentUser) {
+      if (!auth.currentUser && !localTokenRef.current) {
         setAuthModalOpen(true);
-        return { files: [], error: 'سجّل دخولك عبر Google أولاً لرفع الملفات.' };
+        return { files: [], error: 'سجّل دخولك أولاً لرفع الملفات.' };
       }
-      const res = await uploadToLocalMediaEndpoint(files);
+      const res = await uploadToLocalMediaEndpoint(files, localTokenRef.current);
       if (!res.ok || !res.data || !Array.isArray(res.data.files)) {
         return { files: [], error: res.error ?? 'تعذر رفع الملف.' };
       }
@@ -1305,6 +1632,28 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       offset?: number;
       limit?: number;
     }) => {
+      if (isLocalMode()) {
+        const qs = new URLSearchParams();
+        if (params.sort) qs.set('sort', params.sort);
+        if (params.kind) qs.set('kind', params.kind);
+        if (params.authorId) qs.set('authorId', params.authorId);
+        if (params.q) qs.set('q', params.q);
+        if (typeof params.offset === 'number') qs.set('offset', String(params.offset));
+        if (typeof params.limit === 'number') qs.set('limit', String(params.limit));
+        const res = await safeLocalFetch<{ posts?: SocialPost[]; total?: number; hasMore?: boolean }>(
+          `/api/social/feed?${qs.toString()}`,
+          {},
+          localTokenRef.current
+        );
+        if (!res.ok || !res.data) {
+          return { posts: [], total: 0, hasMore: false, error: res.error };
+        }
+        return {
+          posts: Array.isArray(res.data.posts) ? res.data.posts : [],
+          total: typeof res.data.total === 'number' ? res.data.total : 0,
+          hasMore: Boolean(res.data.hasMore),
+        };
+      }
       try {
         const kindFilter =
           params.kind === 'post' || params.kind === 'video'
@@ -1358,7 +1707,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return { posts: [], total: 0, hasMore: false, error: info.error };
       }
     },
-    [hydratePosts]
+    [isLocalMode, hydratePosts]
   );
 
   const createSocialPost = useCallback(
@@ -1372,11 +1721,23 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       thumbnailUrl?: string;
       durationSec?: number;
     }) => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<{ post?: SocialPost }>(
+          '/api/social/posts',
+          { method: 'POST', body: JSON.stringify(payload) },
+          localTokenRef.current
+        );
+        if (!res.ok || !res.data?.post) {
+          return { error: res.error || 'تعذر نشر المحتوى الآن.' };
+        }
+        pushToast(payload.kind === 'video' ? 'تم نشر الفيديو بنجاح!' : 'تم نشر منشورك بنجاح!');
+        return { post: res.data.post };
+      }
       const me = auth.currentUser;
       const myProfile = userRef.current;
       if (!me || !myProfile) {
         setAuthModalOpen(true);
-        return { error: 'سجّل دخولك عبر Google أولاً للنشر.' };
+        return { error: 'سجّل دخولك أولاً للنشر.' };
       }
 
       const safeImages = (payload.images ?? [])
@@ -1453,11 +1814,23 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return { error: 'تعذر حفظ المنشور في قاعدة البيانات السحابية. تأكد من اتصالك وأعد المحاولة.' };
       }
     },
-    [pushToast]
+    [isLocalMode, pushToast]
   );
 
   const updateSocialPost = useCallback(
     async (postId: string, payload: { title?: string; text?: string; caption?: string }) => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<{ post?: SocialPost }>(
+          `/api/social/posts/${encodeURIComponent(postId)}`,
+          { method: 'PATCH', body: JSON.stringify(payload) },
+          localTokenRef.current
+        );
+        if (!res.ok || !res.data?.post) {
+          return { error: res.error || 'تعذر تعديل المنشور.' };
+        }
+        pushToast('تم حفظ التعديلات.');
+        return { post: res.data.post };
+      }
       try {
         const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
         if (typeof payload.title === 'string') patch.title = payload.title.trim().slice(0, BLUEPRINT_LIMITS.postTitleMax);
@@ -1474,11 +1847,23 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return { error: 'تعذر تعديل المنشور.' };
       }
     },
-    [hydratePosts, pushToast]
+    [isLocalMode, hydratePosts, pushToast]
   );
 
   const deleteSocialPost = useCallback(
-    async (postId: string): Promise<string | null> => {
+    async (postId: string, adminToken?: string): Promise<string | null> => {
+      if (isLocalMode()) {
+        const headers: Record<string, string> = {};
+        if (adminToken) headers['x-admin-token'] = adminToken;
+        const res = await safeLocalFetch(
+          `/api/social/posts/${encodeURIComponent(postId)}`,
+          { method: 'DELETE', headers },
+          localTokenRef.current
+        );
+        if (!res.ok) return res.error || 'تعذر حذف المنشور.';
+        pushToast('تم حذف المحتوى.');
+        return null;
+      }
       try {
         await deleteDoc(doc(db, 'posts', postId));
         pushToast('تم حذف المحتوى.');
@@ -1488,10 +1873,18 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return 'تعذر حذف المنشور.';
       }
     },
-    [pushToast]
+    [isLocalMode, pushToast]
   );
 
   const toggleLikePost = useCallback(async (postId: string) => {
+    if (isLocalMode()) {
+      const res = await safeLocalFetch<{ liked: boolean; likesCount: number }>(
+        `/api/social/posts/${encodeURIComponent(postId)}/like`,
+        { method: 'POST' },
+        localTokenRef.current
+      );
+      return res.ok && res.data ? { liked: res.data.liked, likesCount: res.data.likesCount } : null;
+    }
     const me = auth.currentUser;
     const myProfile = userRef.current;
     if (!me || !myProfile) {
@@ -1542,14 +1935,25 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       logFirestoreError(err, OperationType.WRITE, `posts/${postId}/likes/${me.uid}`);
       return null;
     }
-  }, []);
+  }, [isLocalMode]);
 
   const addCommentToPost = useCallback(async (postId: string, text: string, parentId?: string) => {
+    if (isLocalMode()) {
+      const res = await safeLocalFetch<{ comment?: SocialComment; commentsCount?: number }>(
+        `/api/social/posts/${encodeURIComponent(postId)}/comments`,
+        { method: 'POST', body: JSON.stringify({ text: text.trim(), parentId }) },
+        localTokenRef.current
+      );
+      if (!res.ok || !res.data?.comment) {
+        return { error: res.error || 'تعذر إرسال التعليق.' };
+      }
+      return { comment: res.data.comment, commentsCount: res.data.commentsCount };
+    }
     const me = auth.currentUser;
     const myProfile = userRef.current;
     if (!me || !myProfile) {
       setAuthModalOpen(true);
-      return { error: 'سجّل دخولك عبر Google للتعليق.' };
+      return { error: 'سجّل دخولك أولاً للتعليق.' };
     }
     const clean = text.trim().slice(0, BLUEPRINT_LIMITS.commentTextMax);
     if (!clean) return { error: 'اكتب تعليقاً أولاً.' };
@@ -1607,9 +2011,17 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       logFirestoreError(err, OperationType.CREATE, `posts/${postId}/comments/${commentId}`);
       return { error: 'تعذر إرسال التعليق.' };
     }
-  }, []);
+  }, [isLocalMode]);
 
   const recordPostView = useCallback(async (postId: string) => {
+    if (isLocalMode()) {
+      const res = await safeLocalFetch<{ views?: number }>(
+        `/api/social/posts/${encodeURIComponent(postId)}/view`,
+        { method: 'POST' },
+        localTokenRef.current
+      );
+      return res.ok && typeof res.data?.views === 'number' ? res.data.views : null;
+    }
     if (!auth.currentUser) return null;
     try {
       const ref = doc(db, 'posts', postId);
@@ -1621,9 +2033,17 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } catch {
       return null;
     }
-  }, []);
+  }, [isLocalMode]);
 
   const recordPostShare = useCallback(async (postId: string) => {
+    if (isLocalMode()) {
+      const res = await safeLocalFetch<{ shares?: number }>(
+        `/api/social/posts/${encodeURIComponent(postId)}/share`,
+        { method: 'POST' },
+        localTokenRef.current
+      );
+      return res.ok && typeof res.data?.shares === 'number' ? res.data.shares : null;
+    }
     if (!auth.currentUser) return null;
     try {
       const ref = doc(db, 'posts', postId);
@@ -1635,10 +2055,22 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } catch {
       return null;
     }
-  }, []);
+  }, [isLocalMode]);
 
   const fetchUserProfile = useCallback(
     async (userId: string) => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<{ profile?: SocialProfile; posts?: SocialPost[] }>(
+          `/api/social/users/${encodeURIComponent(userId)}`,
+          {},
+          localTokenRef.current
+        );
+        if (!res.ok || !res.data?.profile) return null;
+        return {
+          profile: res.data.profile,
+          posts: Array.isArray(res.data.posts) ? res.data.posts : [],
+        };
+      }
       try {
         const snap = await getDoc(doc(db, 'publicProfiles', userId));
         if (!snap.exists()) return null;
@@ -1658,17 +2090,31 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return null;
       }
     },
-    [fetchSocialFeed, followingIds, blockedIds]
+    [isLocalMode, fetchSocialFeed, followingIds, blockedIds]
   );
 
   const updateMyProfile = useCallback(
     async (payload: {
       displayName?: string;
       bio?: string;
+      age?: number | null;
       avatarUrl?: string;
       coverUrl?: string;
       coverTheme?: string;
     }) => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<{ user?: SocialUser }>(
+          '/api/social/profile',
+          { method: 'PATCH', body: JSON.stringify(payload) },
+          localTokenRef.current
+        );
+        if (!res.ok || !res.data?.user) {
+          return res.error || 'تعذر حفظ تعديلات الملف الشخصي.';
+        }
+        setUser(res.data.user);
+        pushToast('تم تحديث ملفك الشخصي بنجاح.');
+        return null;
+      }
       const me = auth.currentUser;
       if (!me) return 'سجّل دخولك أولاً.';
       const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -1698,10 +2144,20 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return 'تعذر حفظ تعديلات الملف الشخصي.';
       }
     },
-    [getCachedProfile, pushToast]
+    [isLocalMode, getCachedProfile, pushToast]
   );
 
   const toggleFollowUser = useCallback(async (targetUserId: string) => {
+    if (isLocalMode()) {
+      const res = await safeLocalFetch<{ following: boolean; followersCount: number }>(
+        `/api/social/users/${encodeURIComponent(targetUserId)}/follow`,
+        { method: 'POST' },
+        localTokenRef.current
+      );
+      return res.ok && res.data
+        ? { following: res.data.following, followersCount: res.data.followersCount }
+        : null;
+    }
     const me = auth.currentUser;
     const myProfile = userRef.current;
     if (!me || !myProfile) {
@@ -1765,10 +2221,22 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       logFirestoreError(err, OperationType.WRITE, `follows/${followId}`);
       return null;
     }
-  }, []);
+  }, [isLocalMode]);
 
   const toggleBlockUser = useCallback(
     async (targetUserId: string) => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch<{ blocked: boolean }>(
+          `/api/social/users/${encodeURIComponent(targetUserId)}/block`,
+          { method: 'POST' },
+          localTokenRef.current
+        );
+        if (res.ok && res.data) {
+          pushToast(res.data.blocked ? 'تم حظر المستخدم بنجاح.' : 'تم إلغاء الحظر.');
+          return res.data.blocked;
+        }
+        return null;
+      }
       const me = auth.currentUser;
       if (!me) {
         setAuthModalOpen(true);
@@ -1796,10 +2264,25 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return null;
       }
     },
-    [pushToast]
+    [isLocalMode, pushToast]
   );
 
   const fetchFollowsOverview = useCallback(async () => {
+    if (isLocalMode()) {
+      const res = await safeLocalFetch<{
+        followers?: SocialFollowUser[];
+        following?: SocialFollowUser[];
+        discover?: SocialFollowUser[];
+      }>('/api/social/follows', {}, localTokenRef.current);
+      if (res.ok && res.data) {
+        return {
+          followers: Array.isArray(res.data.followers) ? res.data.followers : [],
+          following: Array.isArray(res.data.following) ? res.data.following : [],
+          discover: Array.isArray(res.data.discover) ? res.data.discover : [],
+        };
+      }
+      return { followers: [], following: [], discover: [] };
+    }
     try {
       const snap = await getDocs(
         query(collection(db, 'publicProfiles'), where('banned', '==', false), limit(60))
@@ -1834,13 +2317,27 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       logFirestoreError(err, OperationType.LIST, 'publicProfiles');
       return { followers: [], following: [], discover: [] };
     }
-  }, [followingIds, blockedIds]);
+  }, [isLocalMode, followingIds, blockedIds]);
 
   const fetchNotifications = useCallback(async () => {
-    // Handled continuously via real-time onSnapshot above
-  }, []);
+    if (isLocalMode()) {
+      const res = await safeLocalFetch<{ notifications?: SocialNotification[] }>(
+        '/api/social/notifications',
+        {},
+        localTokenRef.current
+      );
+      if (res.ok && Array.isArray(res.data?.notifications)) {
+        setNotifications(res.data.notifications);
+      }
+    }
+  }, [isLocalMode]);
 
   const markNotificationsRead = useCallback(async () => {
+    if (isLocalMode()) {
+      await safeLocalFetch('/api/social/notifications/read', { method: 'POST' }, localTokenRef.current);
+      setNotifications((prev) => prev.map((n) => (n.readAt === null ? { ...n, readAt: Date.now() } : n)));
+      return;
+    }
     const me = auth.currentUser;
     if (!me) return;
     const unread = notifications.filter((n) => n.readAt === null);
@@ -1852,15 +2349,25 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       logFirestoreError(err, OperationType.UPDATE, 'notifications');
     }
-  }, [notifications]);
+  }, [isLocalMode, notifications]);
 
   const submitReport = useCallback(
     async (targetType: 'post' | 'user', targetId: string, reason: string) => {
+      if (isLocalMode()) {
+        const res = await safeLocalFetch(
+          '/api/social/report',
+          { method: 'POST', body: JSON.stringify({ targetType, targetId, reason: reason.trim() }) },
+          localTokenRef.current
+        );
+        if (!res.ok) return res.error || 'تعذر إرسال البلاغ.';
+        pushToast('تم إرسال البلاغ لفريق الإشراف بنجاح.');
+        return null;
+      }
       const me = auth.currentUser;
       const myProfile = userRef.current;
       if (!me || !myProfile) {
         setAuthModalOpen(true);
-        return 'سجّل دخولك عبر Google للإبلاغ.';
+        return 'سجّل دخولك أولاً للإبلاغ.';
       }
       const cleanReason = reason.trim().slice(0, BLUEPRINT_LIMITS.reportReasonMax);
       if (cleanReason.length < BLUEPRINT_LIMITS.reportReasonMin) {
@@ -1885,7 +2392,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         return 'تعذر إرسال البلاغ.';
       }
     },
-    [pushToast]
+    [isLocalMode, pushToast]
   );
 
   // =========================================================================

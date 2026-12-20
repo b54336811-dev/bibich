@@ -64,6 +64,7 @@ export interface SocialUserRecord {
   phone?: string;
   authProvider?: 'local' | 'email' | 'phone' | 'google' | 'facebook';
   bio?: string;
+  age?: number;
   avatarUrl?: string;
   coverUrl?: string;
   coverTheme?: string;
@@ -1285,6 +1286,14 @@ export function registerSocialNetworkRoutes(app: Express, ctx: SocialServerCtx) 
     }
     if (typeof body.bio === 'string') {
       user.bio = body.bio.trim().slice(0, 240);
+    }
+    if (body.age !== undefined) {
+      const parsedAge = Number(body.age);
+      if (Number.isInteger(parsedAge) && parsedAge >= 5 && parsedAge <= 120) {
+        user.age = parsedAge;
+      } else if (body.age === null || body.age === '') {
+        delete user.age;
+      }
     }
     if (typeof body.avatarUrl === 'string' && body.avatarUrl.startsWith('/api/social/media/')) {
       user.avatarUrl = body.avatarUrl;
